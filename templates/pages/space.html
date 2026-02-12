@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}{{ space.brand.name }} (v{{ space.version }}) — AI Decision Engine{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'common:master_dashboard' %}">Home</a>
+    <span class="sep">/</span>
+    <a href="{% url 'common:brand_dashboard' brand.brand_id %}">{{ brand.name }}</a>
+    <span class="sep">/</span>
+    <span class="current">{{ space.brand.name }} (v{{ space.version }})</span>
+</div>
+{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+    <h1>{{ space.brand.name }} <span style="color: var(--text-muted); font-weight: 400;">(v{{ space.version }})</span></h1>
+    <div class="subtitle">{{ space.specific_category|default:space.vertical|title }}</div>
+</div>
+{% endblock %}
+
+{% block content %}
+<!-- Pipeline Controls -->
+<div class="card">
+    <div class="card-title">Run Pipeline</div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <button class="btn btn-sm" onclick="startRun('canonical_only', this)">Canonical</button>
+        <button class="btn btn-sm" onclick="startRun('exploratory', this)">Exploratory</button>
+        <button class="btn btn-sm" onclick="startRun('stress', this)">Stress</button>
+        <button class="btn btn-primary btn-sm" onclick="startRun('full', this)">Full Run</button>
+    </div>
+    <div id="pipeline-progress" style="display: none; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border);">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px;">
+            <span id="pp-label">Starting...</span>
+            <span id="pp-pct" style="font-weight: 600;"></span>
+        </div>
+        <div class="progress">
+            <div class="progress-fill" id="pp-bar" style="width: 0%;"></div>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; font-size: 12px; color: var(--text-muted);">
+            <span>Completed: <strong id="pp-completed" style="color: var(--text);">0</strong></span>
+            <span>Failed: <strong id="pp-failed" style="color: var(--danger);">0</strong></span>
+            <span>Running: <strong id="pp-running" style="color: var(--text);">0</strong></span>
+            <span>Pending: <strong id="pp-pending" style="color: var(--text);">0</strong></span>
+        </div>
+    </div>
+</div>
+
+<!-- Stats -->
+<div class="stats">
+    <div class="stat">
+        <div class="stat-value">{{ prompt_stats.total|default:0 }}</div>
+        <div class="stat-label">Total Prompts</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value accent">{{ prompt_stats.canonical|default:0 }}</div>
+        <div class="stat-label">Canonical</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ prompt_stats.exploratory|default:0 }}</div>
+        <div class="stat-label">Exploratory</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ total_runs }}</div>
+        <div class="stat-label">Total Runs</div>
+    </div>
+</div>
+
+<!-- Runs Table -->
+<div class="card">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+        <div class="card-title" style="margin-bottom: 0;">Runs</div>
+        <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); cursor: pointer;">
+            <input type="checkbox" id="show-all" {% if show_all %}checked{% endif %} onchange="toggleShowAll()">
+            Show all
+        </label>
+    </div>
+    {% if runs %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Status</th>
+                    <th>Scope</th>
+                    <th>Progress</th>
+                    <th>Score</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in runs %}
+                {% with r=item.run %}
+                <tr>
+                    <td>{{ r.created_at|date:"M d, Y H:i" }}</td>
+                    <td>
+                        <span class="badge {% if r.status == 'completed' %}badge-success{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'running' %}badge-accent{% else %}badge-warning{% endif %}">
+                            {{ r.status|upper }}
+                        </span>
+                    </td>
+                    <td class="text-sm text-muted">{{ r.run_scope }}</td>
+                    <td class="text-sm font-mono">{{ r.completed_prompts }}/{{ r.total_prompts }}</td>
+                    <td>
+                        {% if item.score is not None %}
+                        <span class="badge {% if item.score >= 65 %}badge-success{% elif item.score >= 35 %}badge-warning{% else %}badge-danger{% endif %}">
+                            {{ item.score|floatformat:0 }}
+                        </span>
+                        {% else %}
+                        <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <a href="{% url 'common:run_dashboard' brand.brand_id space.id r.id %}" class="btn btn-sm">View</a>
+                    </td>
+                </tr>
+                {% endwith %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty">
+        <h3>No runs yet</h3>
+        <p>Start a pipeline run above.</p>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SPACE_ID = {{ space.id }};
+let pollInterval = null;
+
+function startRun(scope, btn) {
+    btn.disabled = true;
+    btn.textContent = 'Starting...';
+
+    fetch('/api/sampling/runs/create-and-execute/', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': getCookie('csrftoken'),
+        },
+        body: JSON.stringify({
+            decision_space_id: SPACE_ID,
+            run_scope: scope,
+            run_type: 'manual'
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.error) {
+            alert('Error: ' + data.error);
+            btn.disabled = false;
+            btn.textContent = scope === 'full' ? 'Full Run' : scope.charAt(0).toUpperCase() + scope.slice(1);
+            return;
+        }
+        showProgress(data);
+        startPolling(data.id);
+        btn.disabled = false;
+        btn.textContent = scope === 'full' ? 'Full Run' : scope.charAt(0).toUpperCase() + scope.slice(1);
+    })
+    .catch(err => {
+        alert('Error: ' + err);
+        btn.disabled = false;
+        btn.textContent = scope === 'full' ? 'Full Run' : scope.charAt(0).toUpperCase() + scope.slice(1);
+    });
+}
+
+function showProgress(data) {
+    document.getElementById('pipeline-progress').style.display = 'block';
+    updateProgress(data);
+}
+
+function updateProgress(data) {
+    const pct = data.progress_percent || 0;
+    const scopeNames = {canonical_only:'Canonical', exploratory:'Exploratory', stress:'Stress', full:'Full'};
+    document.getElementById('pp-label').textContent = `${scopeNames[data.run_scope] || 'Pipeline'} Run — ${data.status}`;
+    document.getElementById('pp-pct').textContent = pct.toFixed(1) + '%';
+    document.getElementById('pp-bar').style.width = pct + '%';
+    document.getElementById('pp-completed').textContent = data.completed || 0;
+    document.getElementById('pp-failed').textContent = data.failed || 0;
+    document.getElementById('pp-running').textContent = data.running || 0;
+    document.getElementById('pp-pending').textContent = data.pending || 0;
+}
+
+function startPolling(runId) {
+    if (pollInterval) clearInterval(pollInterval);
+    pollInterval = setInterval(async () => {
+        try {
+            const r = await fetch(`/api/sampling/runs/${runId}/progress/`);
+            const data = await r.json();
+            updateProgress(data);
+            if (['completed', 'partial', 'failed'].includes(data.status)) {
+                clearInterval(pollInterval);
+                localStorage.removeItem('pipeline_run');
+                setTimeout(() => location.reload(), 1500);
+            }
+        } catch(e) { console.error('Poll error:', e); }
+    }, 2000);
+}
+
+function toggleShowAll() {
+    const url = new URL(window.location);
+    if (document.getElementById('show-all').checked) {
+        url.searchParams.set('show_all', 'true');
+    } else {
+        url.searchParams.delete('show_all');
+    }
+    window.location = url.toString();
+}
+
+window.addEventListener('load', function() {
+    const saved = localStorage.getItem('pipeline_run');
+    if (saved) {
+        try {
+            const data = JSON.parse(saved);
+            if (data.run_id && data.status === 'running') {
+                fetch(`/api/sampling/runs/${data.run_id}/progress/`)
+                    .then(r => r.json())
+                    .then(pd => {
+                        if (pd.status === 'running') {
+                            showProgress(pd);
+                            startPolling(data.run_id);
+                        } else {
+                            localStorage.removeItem('pipeline_run');
+                        }
+                    })
+                    .catch(() => localStorage.removeItem('pipeline_run'));
+            }
+        } catch(e) { localStorage.removeItem('pipeline_run'); }
+    }
+});
+</script>
+{% endblock %}

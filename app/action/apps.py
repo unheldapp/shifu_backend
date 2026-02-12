@@ -1,0 +1,8 @@
+from django.apps import AppConfig
+
+
+class ActionConfig(AppConfig):
+    default_auto_field = 'django.db.models.BigAutoField'
+    name = 'app.action'
+    verbose_name = 'Action Engine — AI Influence Remediation'
+

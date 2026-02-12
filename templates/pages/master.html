@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}Dashboard — AI Decision Engine{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+    <h1>Dashboard</h1>
+    <div class="subtitle">Overview of all brands</div>
+</div>
+{% endblock %}
+
+{% block content %}
+<div class="stats">
+    <div class="stat">
+        <div class="stat-value accent">{{ total_brands }}</div>
+        <div class="stat-label">Active Brands</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ total_decision_spaces }}</div>
+        <div class="stat-label">Decision Spaces</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ total_runs }}</div>
+        <div class="stat-label">Total Runs</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ total_actions }}</div>
+        <div class="stat-label">Action Plans</div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-title">Brands</div>
+    {% if brands %}
+    <div class="grid-auto">
+        {% for stat in brands %}
+        <div class="brand-card">
+            <div class="brand-card-header">
+                <div class="brand-avatar">{{ stat.brand.name|first|upper }}</div>
+                <div>
+                    <div class="brand-card-name">{{ stat.brand.name }}</div>
+                    <div class="brand-card-meta">{{ stat.brand.industry|title }}</div>
+                </div>
+            </div>
+
+            <div style="display: flex; gap: 16px; margin-bottom: 16px;">
+                <div>
+                    <div style="font-size: 18px; font-weight: 600; color: var(--text);">{{ stat.decision_spaces_count }}</div>
+                    <div style="font-size: 11px; color: var(--text-muted);">Spaces</div>
+                </div>
+                <div>
+                    <div style="font-size: 18px; font-weight: 600; color: var(--text);">{{ stat.signal_count|intcomma }}</div>
+                    <div style="font-size: 11px; color: var(--text-muted);">Signals</div>
+                </div>
+            </div>
+
+            {% if stat.latest_influence %}
+            <div style="margin-bottom: 16px;">
+                <span class="badge {% if stat.latest_influence.normalized_score >= 65 %}badge-success{% elif stat.latest_influence.normalized_score >= 35 %}badge-warning{% else %}badge-danger{% endif %}">
+                    Score: {{ stat.latest_influence.normalized_score|floatformat:0 }}/100
+                </span>
+            </div>
+            {% endif %}
+
+            <div class="brand-card-footer">
+                <a href="{% url 'common:brand_dashboard' stat.brand.brand_id %}" class="btn btn-primary btn-sm" style="flex: 1;">
+                    View
+                </a>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">
+        <h3>No brands found</h3>
+        <p>Create a brand to get started.</p>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

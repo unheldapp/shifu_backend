@@ -1,0 +1,382 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}Run {{ run.created_at|date:"M d H:i" }} — {{ brand.name }}{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'common:master_dashboard' %}">Home</a>
+    <span class="sep">/</span>
+    <a href="{% url 'common:brand_dashboard' brand.brand_id %}">{{ brand.name }}</a>
+    <span class="sep">/</span>
+    <a href="{% url 'common:space_dashboard' brand.brand_id space.id %}">v{{ space.version }}</a>
+    <span class="sep">/</span>
+    <span class="current">Run {{ run.created_at|date:"M d, Y" }}</span>
+</div>
+{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+    <div>
+        <h1>Run Analysis</h1>
+        <div class="subtitle">{{ run.created_at|date:"M d, Y H:i" }} &middot; {{ run.run_scope|upper }} &middot; {{ run.status|upper }}</div>
+    </div>
+    {% if all_runs|length > 1 %}
+    <div>
+        <select id="run-switcher" onchange="if(this.value) location=this.value;" style="min-width: 240px;">
+            {% for r in all_runs %}
+            <option value="{% url 'common:run_dashboard' brand.brand_id space.id r.id %}" {% if r.id == run.id %}selected{% endif %}>
+                {{ r.created_at|date:"Y-m-d H:i" }} — {{ r.status|upper }}
+            </option>
+            {% endfor %}
+        </select>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block content %}
+{% if run.status == 'partial' %}
+<div class="alert alert-warning">
+    Partial run: {{ run.completed_prompts }}/{{ run.total_prompts }} completed. Results may be incomplete.
+</div>
+{% elif run.status == 'failed' %}
+<div class="alert alert-danger">
+    Run failed. {{ run.error_message|default:"Check logs for details." }}
+</div>
+{% endif %}
+
+<div class="tabs" data-group="run">
+    <button class="tab-btn active" data-tab="tab-overview">Overview</button>
+    <button class="tab-btn" data-tab="tab-sampling">Sampling</button>
+    <button class="tab-btn" data-tab="tab-signals">Signals</button>
+    <button class="tab-btn" data-tab="tab-influence">Influence</button>
+    <button class="tab-btn" data-tab="tab-actions">Actions</button>
+</div>
+
+<!-- Overview Tab -->
+<div id="tab-overview" class="tab-panel active" data-group="run">
+    <div class="stats">
+        <div class="stat">
+            <div class="stat-value font-mono">{{ run.completed_prompts }}/{{ run.total_prompts }}</div>
+            <div class="stat-label">Prompts</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value">{{ run.success_rate|floatformat:1 }}%</div>
+            <div class="stat-label">Success Rate</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value accent">{{ run.run_scope|upper }}</div>
+            <div class="stat-label">Scope</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value font-mono">${{ run.estimated_cost|floatformat:4 }}</div>
+            <div class="stat-label">Cost</div>
+        </div>
+    </div>
+
+    {% if influence.overall %}
+    <div class="card">
+        <div class="card-title">Influence Score</div>
+        <div class="score-hero">
+            <div class="score-num {% if influence.overall.normalized_score >= 65 %}success{% elif influence.overall.normalized_score >= 35 %}warning{% else %}danger{% endif %}">
+                {{ influence.overall.normalized_score|floatformat:0 }}<span class="score-max">/100</span>
+            </div>
+            {% if influence.overall.direction %}
+            <div style="margin-top: 8px;">
+                <span class="badge {% if influence.overall.direction == 'up' %}badge-success{% elif influence.overall.direction == 'down' %}badge-danger{% else %}badge-warning{% endif %}">
+                    {{ influence.overall.direction|upper }}
+                </span>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if actions.plan %}
+    <div class="card">
+        <div class="card-title">Action Plan</div>
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px;">
+            <div>
+                <div style="font-size: 24px; font-weight: 600; color: var(--danger);">{{ actions.critical }}</div>
+                <div style="font-size: 12px; color: var(--text-muted);">Critical</div>
+            </div>
+            <div>
+                <div style="font-size: 24px; font-weight: 600; color: var(--warning);">{{ actions.high }}</div>
+                <div style="font-size: 12px; color: var(--text-muted);">High</div>
+            </div>
+            <div>
+                <div style="font-size: 24px; font-weight: 600; color: var(--warning);">{{ actions.medium }}</div>
+                <div style="font-size: 12px; color: var(--text-muted);">Medium</div>
+            </div>
+            <div>
+                <div style="font-size: 24px; font-weight: 600; color: var(--text-muted);">{{ actions.low }}</div>
+                <div style="font-size: 12px; color: var(--text-muted);">Low</div>
+            </div>
+        </div>
+        {% if actions.plan.executive_brief %}
+        <div style="background: var(--surface-hover); padding: 16px; border-radius: var(--radius);">
+            <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 8px;">Executive Brief</div>
+            <p style="font-size: 13px; line-height: 1.6; color: var(--text-secondary);">{{ actions.plan.executive_brief }}</p>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<!-- Sampling Tab -->
+<div id="tab-sampling" class="tab-panel" data-group="run">
+    <div class="stats">
+        <div class="stat">
+            <div class="stat-value success">{{ sampling.completed }}</div>
+            <div class="stat-label">Completed</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value danger">{{ sampling.failed }}</div>
+            <div class="stat-label">Failed</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value">{{ sampling.pending }}</div>
+            <div class="stat-label">Pending</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value">{{ sampling.running }}</div>
+            <div class="stat-label">Running</div>
+        </div>
+    </div>
+
+    {% if sampling.executions %}
+    <div class="card">
+        <div class="card-title">Executions ({{ sampling.executions|length }} of {{ sampling.total }})</div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 50%;">Prompt</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>Model</th>
+                        <th>Tokens</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for exec in sampling.executions %}
+                    <tr>
+                        <td class="truncate" style="max-width: 400px;">{{ exec.prompt.text|truncatechars:80 }}</td>
+                        <td>
+                            <span class="badge {% if exec.prompt.prompt_set_role == 'canonical' %}badge-accent{% elif exec.prompt.prompt_set_role == 'stress' %}badge-danger{% else %}badge-muted{% endif %}">
+                                {{ exec.prompt.prompt_set_role }}
+                            </span>
+                        </td>
+                        <td>
+                            <span class="badge {% if exec.status == 'completed' %}badge-success{% elif exec.status == 'failed' %}badge-danger{% else %}badge-warning{% endif %}">
+                                {{ exec.status }}
+                            </span>
+                        </td>
+                        <td class="text-sm text-muted">{{ exec.model|default:"—" }}</td>
+                        <td class="text-sm font-mono">{{ exec.tokens_used|intcomma }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Signals Tab -->
+<div id="tab-signals" class="tab-panel" data-group="run">
+    <div class="stats">
+        <div class="stat">
+            <div class="stat-value">{{ signals.total }}</div>
+            <div class="stat-label">Total Signals</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value accent">{{ signals.canonical_count|default:0 }}</div>
+            <div class="stat-label">Canonical</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value">{{ signals.exploratory_count|default:0 }}</div>
+            <div class="stat-label">Exploratory</div>
+        </div>
+    </div>
+
+    {% if signals.by_framing %}
+    <div class="card">
+        <div class="card-title">Framing Breakdown</div>
+        <div class="stats" style="grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));">
+            {% for framing, count in signals.by_framing.items %}
+            <div class="stat">
+                <div class="stat-value {% if framing == 'positive' %}success{% elif framing == 'negative' or framing == 'risk_flagged' %}danger{% elif framing == 'cautious' %}warning{% endif %}">{{ count }}</div>
+                <div class="stat-label">{{ framing|title }}</div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if signals.sample %}
+    <div class="card">
+        <div class="card-title">Sample Signals</div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 40%;">Prompt</th>
+                        <th>Framing</th>
+                        <th>Role</th>
+                        <th>Mentioned</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for sig in signals.sample %}
+                    <tr>
+                        <td class="truncate" style="max-width: 350px;">{{ sig.prompt.text|truncatechars:70 }}</td>
+                        <td>
+                            <span class="badge {% if sig.framing == 'positive' %}badge-success{% elif sig.framing == 'negative' or sig.framing == 'risk_flagged' %}badge-danger{% elif sig.framing == 'cautious' %}badge-warning{% else %}badge-muted{% endif %}">
+                                {{ sig.framing }}
+                            </span>
+                        </td>
+                        <td class="text-sm text-muted">{{ sig.brand_role|truncatechars:20 }}</td>
+                        <td class="text-sm">{{ sig.brand_mentioned }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Influence Tab -->
+<div id="tab-influence" class="tab-panel" data-group="run">
+    {% if influence.overall %}
+    <div class="card">
+        <div class="card-title">Overall Influence</div>
+        <div class="score-hero">
+            <div class="score-num {% if influence.overall.normalized_score >= 65 %}success{% elif influence.overall.normalized_score >= 35 %}warning{% else %}danger{% endif %}">
+                {{ influence.overall.normalized_score|floatformat:1 }}<span class="score-max">/100</span>
+            </div>
+            <div style="font-size: 13px; color: var(--text-muted); margin-top: 8px;">
+                Based on {{ signals.canonical_count|default:0 }} canonical signals
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if influence.stage_scores %}
+    <div class="card">
+        <div class="card-title">Stage Scores</div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Stage</th>
+                        <th style="width: 40%;">Score</th>
+                        <th>Direction</th>
+                        <th>Signals</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for stage in influence.stage_scores %}
+                    <tr>
+                        <td style="font-weight: 600;">{{ stage.level_ref_name }}</td>
+                        <td>
+                            <div style="display: flex; align-items: center; gap: 12px;">
+                                <span style="font-weight: 600; min-width: 40px; {% if stage.normalized_score >= 65 %}color: var(--success);{% elif stage.normalized_score >= 35 %}color: var(--warning);{% else %}color: var(--danger);{% endif %}">
+                                    {{ stage.normalized_score|floatformat:0 }}
+                                </span>
+                                <div class="progress" style="flex: 1; height: 8px;">
+                                    <div class="progress-fill {% if stage.normalized_score >= 65 %}success{% elif stage.normalized_score >= 35 %}warning{% else %}danger{% endif %}" style="width: {{ stage.normalized_score }}%;"></div>
+                                </div>
+                            </div>
+                        </td>
+                        <td>
+                            <span class="badge {% if stage.direction == 'up' %}badge-success{% elif stage.direction == 'down' %}badge-danger{% else %}badge-muted{% endif %}">
+                                {{ stage.direction }}
+                            </span>
+                        </td>
+                        <td class="text-sm">{{ stage.signal_count }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Actions Tab -->
+<div id="tab-actions" class="tab-panel" data-group="run">
+    {% if actions.plan %}
+    <div class="card">
+        <div class="card-title">Executive Brief</div>
+        <div style="background: var(--surface-hover); padding: 16px; border-radius: var(--radius);">
+            <p style="font-size: 13px; line-height: 1.7; color: var(--text-secondary);">{{ actions.plan.executive_brief }}</p>
+        </div>
+    </div>
+
+    {% if actions.items %}
+    <div class="card">
+        <div class="card-title">Action Recommendations ({{ actions.total }})</div>
+        {% for action in actions.items %}
+        <div style="border-left: 3px solid {% if action.urgency == 'critical' %}var(--danger){% elif action.urgency == 'high' %}var(--warning){% elif action.urgency == 'medium' %}var(--warning){% else %}var(--text-muted){% endif %}; padding-left: 16px; margin-bottom: 20px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
+                <h3 style="font-size: 14px; font-weight: 600; line-height: 1.4;">{{ action.title }}</h3>
+                <span class="badge {% if action.urgency == 'critical' %}badge-danger{% elif action.urgency == 'high' %}badge-warning{% elif action.urgency == 'medium' %}badge-warning{% else %}badge-muted{% endif %}">
+                    {{ action.urgency|upper }}
+                </span>
+            </div>
+            <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 8px;">{{ action.description }}</p>
+            <div style="font-size: 11px; color: var(--text-muted);">
+                {{ action.decision_stage }} → {{ action.decision_dimension }}
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    {% elif actions.can_generate %}
+    <div class="card" style="text-align: center; padding: 48px;">
+        <h3 style="margin-bottom: 8px;">No Action Plan Yet</h3>
+        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">Generate action recommendations based on influence scores.</p>
+        <button class="btn btn-primary" id="gen-plan-btn" onclick="generatePlan(this)">Generate Action Plan</button>
+    </div>
+    {% else %}
+    <div class="empty">
+        <h3>No influence scores available</h3>
+        <p>Run influence scoring first.</p>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function generatePlan(btn) {
+    btn.disabled = true;
+    btn.textContent = 'Generating...';
+
+    fetch('/api/action/runs/{{ run.id }}/generate/', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken')},
+        body: JSON.stringify({verbose: true})
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.error) {
+            alert('Error: ' + data.error);
+            btn.disabled = false;
+            btn.textContent = 'Generate Action Plan';
+        } else {
+            location.reload();
+        }
+    })
+    .catch(err => {
+        alert('Error: ' + err);
+        btn.disabled = false;
+        btn.textContent = 'Generate Action Plan';
+    });
+}
+</script>
+{% endblock %}

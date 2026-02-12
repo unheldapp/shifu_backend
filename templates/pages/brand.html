@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}{{ brand.name }} — AI Decision Engine{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'common:master_dashboard' %}">Home</a>
+    <span class="sep">/</span>
+    <span class="current">{{ brand.name }}</span>
+</div>
+{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+    <h1>{{ brand.name }}</h1>
+    <div class="subtitle">{{ brand.industry|title }}</div>
+</div>
+{% endblock %}
+
+{% block content %}
+{% with s=summary %}
+
+<!-- Key Metrics -->
+<div class="stats">
+    {% if s.latest_influence %}
+    <div class="stat">
+        <div class="stat-value {% if s.latest_influence.normalized_score >= 65 %}success{% elif s.latest_influence.normalized_score >= 35 %}warning{% else %}danger{% endif %}">
+            {{ s.latest_influence.normalized_score|floatformat:0 }}
+        </div>
+        <div class="stat-label">Influence Score</div>
+    </div>
+    {% endif %}
+    <div class="stat">
+        <div class="stat-value">{{ s.total_runs }}</div>
+        <div class="stat-label">Total Runs</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ s.signal_stats.total|default:0|intcomma }}</div>
+        <div class="stat-label">Signals</div>
+    </div>
+    <div class="stat">
+        <div class="stat-value">{{ s.action_stats.total|default:0 }}</div>
+        <div class="stat-label">Actions</div>
+    </div>
+</div>
+
+<!-- Influence Trend -->
+{% if s.influence_trend %}
+<div class="card">
+    <div class="card-title">Influence Trend</div>
+    <div style="height: 200px; position: relative;">
+        <canvas id="trendChart"></canvas>
+    </div>
+</div>
+{% endif %}
+
+<!-- Decision Spaces -->
+{% if decision_spaces %}
+<div class="card">
+    <div class="card-title">Decision Spaces</div>
+    <div class="grid-auto">
+        {% for item in space_summary %}
+        <div style="background: var(--surface-hover); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px;">
+            <div style="font-weight: 600; margin-bottom: 8px;">{{ item.space.brand.name }} (v{{ item.space.version }})</div>
+            <div class="text-xs text-muted mb-2">{{ item.space.specific_category|default:item.space.vertical|title }}</div>
+            {% if item.influence %}
+            <div class="mb-2">
+                <span class="badge {% if item.influence.normalized_score >= 65 %}badge-success{% elif item.influence.normalized_score >= 35 %}badge-warning{% else %}badge-danger{% endif %}">
+                    {{ item.influence.normalized_score|floatformat:0 }}/100
+                </span>
+            </div>
+            {% endif %}
+            <a href="{% url 'common:space_dashboard' brand.brand_id item.space.id %}" class="btn btn-sm" style="width: 100%;">
+                Open
+            </a>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+<!-- Recent Runs -->
+{% if s.recent_runs %}
+<div class="card">
+    <div class="card-title">Recent Runs</div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Status</th>
+                    <th>Scope</th>
+                    <th>Score</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in s.recent_runs %}
+                {% with r=item.run %}
+                <tr>
+                    <td>{{ r.created_at|date:"M d, Y H:i" }}</td>
+                    <td>
+                        <span class="badge {% if r.status == 'completed' %}badge-success{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'running' %}badge-accent{% else %}badge-warning{% endif %}">
+                            {{ r.status|upper }}
+                        </span>
+                    </td>
+                    <td class="text-sm text-muted">{{ r.run_scope }}</td>
+                    <td>
+                        {% if item.score is not None %}
+                        <span class="{% if item.score >= 65 %}badge-success{% elif item.score >= 35 %}badge-warning{% else %}badge-danger{% endif %}" style="font-weight: 600;">
+                            {{ item.score|floatformat:0 }}
+                        </span>
+                        {% else %}
+                        <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <a href="{% url 'common:run_dashboard' brand.brand_id r.decision_space.id r.id %}" class="btn btn-sm">View</a>
+                    </td>
+                </tr>
+                {% endwith %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{% endwith %}
+{% endblock %}
+
+{% block scripts %}
+{% if summary.influence_trend %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const trendData = JSON.parse('{{ summary.influence_trend_json|escapejs }}');
+    if (!trendData || trendData.length === 0) return;
+    const ctx = document.getElementById('trendChart');
+    if (!ctx) return;
+    new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels: trendData.map(d => d.date),
+            datasets: [{
+                label: 'Influence Score',
+                data: trendData.map(d => d.score),
+                borderColor: '#2f81f7',
+                backgroundColor: 'rgba(47,129,247,0.1)',
+                tension: 0.3,
+                fill: true,
+                pointRadius: 4,
+                pointHoverRadius: 6,
+                borderWidth: 2,
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    backgroundColor: '#161b22',
+                    titleColor: '#e6edf3',
+                    bodyColor: '#e6edf3',
+                    borderColor: '#21262d',
+                    borderWidth: 1,
+                    padding: 10,
+                    displayColors: false,
+                }
+            },
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    max: 100,
+                    ticks: { color: '#6e7681', font: { size: 11 } },
+                    grid: { color: '#21262d' }
+                },
+                x: {
+                    ticks: { color: '#6e7681', font: { size: 11 } },
+                    grid: { color: '#21262d' }
+                }
+            }
+        }
+    });
+});
+</script>
+{% endif %}
+{% endblock %}
