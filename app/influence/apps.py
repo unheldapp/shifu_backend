@@ -6,3 +6,4 @@ class InfluenceConfig(AppConfig):
     name = 'app.influence'
     verbose_name = 'Influence Modeling Engine'
 
+

@@ -1,19 +1,22 @@
+import logging
 import re
 from collections import defaultdict
+from django.db.models import F
 from django.utils import timezone
 
 from urllib.parse import urlparse
 
+from app.shared.sentiment import POSITIVE_WORDS as _SHARED_POSITIVE, NEGATIVE_WORDS as _SHARED_NEGATIVE
 from .models import ResponseIntelligence, BrandMention, KnowledgeGraphEdge, CompetitiveSnapshot, CitationExtract
+
+logger = logging.getLogger(__name__)
 
 
 class ResponseIntelligenceService:
     """Layers 1 & 2 of the Response Intelligence pipeline."""
 
-    POSITIVE_WORDS = {'reliable', 'accurate', 'recommended', 'best', 'leading', 'trusted', 'proven',
-                      'excellent', 'superior', 'innovative', 'popular', 'top', 'preferred', 'great'}
-    NEGATIVE_WORDS = {'expensive', 'limited', 'concern', 'lack', 'poor', 'risky', 'unproven', 'fails',
-                      'slow', 'outdated', 'unreliable', 'weak', 'complex', 'costly', 'difficult'}
+    POSITIVE_WORDS = _SHARED_POSITIVE
+    NEGATIVE_WORDS = _SHARED_NEGATIVE
 
     FEATURE_PATTERNS = [
         r'{brand}\s+is\s+known\s+for\s+(.+?)(?:\.|,|;|$)',
@@ -47,6 +50,14 @@ class ResponseIntelligenceService:
         for comp in competitor_names:
             if comp:
                 canonical_map.setdefault(comp.lower(), comp)
+
+        # Fuzzy match: find approximate spellings of the target brand in the response
+        # This catches common AI misspellings (e.g. "Akshaykalpa" vs "Akshayakalpa")
+        fuzzy_matches = self._find_fuzzy_brand_matches(
+            response_text, target_brand_name, brand_aliases or [],
+        )
+        for fm in fuzzy_matches:
+            canonical_map.setdefault(fm.lower(), target_brand_name)
 
         paragraphs = response_text.split('\n')
         sentences = re.split(r'(?<=[.!?])\s+', response_text)
@@ -122,7 +133,59 @@ class ResponseIntelligenceService:
             'mention_count': total_mentions,
             'recommendation_order': [],
             'feature_attributions': [],
+            'sentences': sentences,
         }
+
+    def _find_fuzzy_brand_matches(self, text, brand_name, existing_aliases):
+        """Find approximate matches of the brand name in response text.
+
+        Catches common AI spelling variants (vowel insertions/deletions,
+        transpositions) by scanning unique tokens in the text for words
+        within edit distance 2 of the brand name or its aliases.
+        """
+        if len(brand_name) < 4:
+            return []
+
+        known_lower = {brand_name.lower()} | {a.lower() for a in existing_aliases}
+        min_len = max(3, len(brand_name) - 3)
+        max_len = len(brand_name) + 3
+
+        # Extract unique alpha tokens of similar length to brand name
+        words = set(re.findall(
+            r'\b[a-zA-Z]{' + str(min_len) + ',' + str(max_len) + r'}\b', text
+        ))
+
+        matches = []
+        max_dist = 2 if len(brand_name) >= 6 else 1
+        for word in words:
+            word_lower = word.lower()
+            if word_lower in known_lower:
+                continue
+            dist = self._edit_distance(brand_name.lower(), word_lower)
+            if dist <= max_dist:
+                matches.append(word)
+                logger.info("Fuzzy brand match: '%s' ≈ '%s' (edit distance %d)", word, brand_name, dist)
+
+        return matches
+
+    @staticmethod
+    def _edit_distance(s1, s2):
+        """Levenshtein edit distance between two strings."""
+        if len(s1) < len(s2):
+            return ResponseIntelligenceService._edit_distance(s2, s1)
+        if len(s2) == 0:
+            return len(s1)
+        prev_row = list(range(len(s2) + 1))
+        for i, c1 in enumerate(s1):
+            curr_row = [i + 1]
+            for j, c2 in enumerate(s2):
+                curr_row.append(min(
+                    prev_row[j + 1] + 1,    # insertion
+                    curr_row[j] + 1,         # deletion
+                    prev_row[j] + (c1 != c2) # substitution
+                ))
+            prev_row = curr_row
+        return prev_row[-1]
 
     def _empty_extraction(self, competitor_names, target_brand_name):
         return {
@@ -132,6 +195,7 @@ class ResponseIntelligenceService:
             'mention_count': 0,
             'recommendation_order': [],
             'feature_attributions': [],
+            'sentences': [],
         }
 
     # ── Layer 1b: Citation extraction ───────────────────────────────────
@@ -258,12 +322,14 @@ class ResponseIntelligenceService:
 
     # ── Layer 2: Sentence-level analysis ─────────────────────────────────
 
-    def analyze_sentences(self, extraction_result, response_text):
+    def analyze_sentences(self, extraction_result, response_text, sentences=None):
         """Layer 2: rule-based sentiment, feature attribution, recommendation order."""
         if not response_text:
             return extraction_result
 
-        sentences_lower = [s.lower() for s in re.split(r'(?<=[.!?])\s+', response_text)]
+        if sentences is None:
+            sentences = re.split(r'(?<=[.!?])\s+', response_text)
+        sentences_lower = [s.lower() for s in sentences]
 
         # Sentiment per brand mention
         for mention in extraction_result['brand_mentions']:
@@ -271,8 +337,8 @@ class ResponseIntelligenceService:
             neg_count = 0
             for ctx in mention.get('contexts', []):
                 ctx_lower = ctx.lower()
-                pos_count += sum(1 for w in self.POSITIVE_WORDS if w in ctx_lower)
-                neg_count += sum(1 for w in self.NEGATIVE_WORDS if w in ctx_lower)
+                pos_count += sum(1 for w in self.POSITIVE_WORDS if re.search(r'\b' + re.escape(w) + r'\b', ctx_lower))
+                neg_count += sum(1 for w in self.NEGATIVE_WORDS if re.search(r'\b' + re.escape(w) + r'\b', ctx_lower))
 
             total = pos_count + neg_count
             if total == 0:
@@ -349,18 +415,24 @@ class ResponseIntelligenceService:
                 if bn.lower() in item.lower() and bn not in order:
                     order.append(bn)
 
-        # Superlatives / recommendation phrases
+        # Superlatives / recommendation phrases — first match gets top position
         rec_phrases = [
             r'(?:best overall|top pick|first choice|most recommended|our pick)[:\s]*([^\n.]+)',
             r'(?:we recommend|i recommend|recommended)[:\s]*([^\n.]+)',
         ]
+        top_pick_found = False
         for pat in rec_phrases:
             m = re.search(pat, text, re.IGNORECASE)
             if m:
                 fragment = m.group(1)
                 for bn in brand_names:
                     if bn.lower() in fragment.lower() and bn not in order:
-                        order.insert(0, bn)
+                        if not top_pick_found:
+                            order.insert(0, bn)
+                            top_pick_found = True
+                        else:
+                            # Subsequent recommendation phrases go after the top pick
+                            order.append(bn)
 
         # Heading order as fallback
         headings = re.findall(r'(?:^|\n)#{1,3}\s+(.+)', text)
@@ -373,7 +445,7 @@ class ResponseIntelligenceService:
 
     # ── Orchestration ────────────────────────────────────────────────────
 
-    def process_execution(self, execution, brand, decision_space):
+    def process_execution(self, execution, brand, decision_space, brand_lookup=None):
         """Run Layer 1 → Layer 2 → save. Idempotent."""
         if ResponseIntelligence.objects.filter(sampling_execution=execution).exists():
             return ResponseIntelligence.objects.get(sampling_execution=execution)
@@ -386,8 +458,9 @@ class ResponseIntelligenceService:
 
         # Layer 1
         extraction = self.extract_deterministic(execution, competitor_names, target_brand_name, brand_aliases)
-        # Layer 2
-        result = self.analyze_sentences(extraction, execution.response_text or '')
+        # Layer 2 - reuse pre-split sentences from Layer 1
+        sentences = extraction.pop('sentences', None)
+        result = self.analyze_sentences(extraction, execution.response_text or '', sentences=sentences)
 
         # Save ResponseIntelligence
         ri = ResponseIntelligence.objects.create(
@@ -403,12 +476,14 @@ class ResponseIntelligenceService:
 
         # Save BrandMention records
         from app.brand.models import Brand
+        if brand_lookup is None:
+            brand_lookup = {b.name.lower(): b for b in Brand.objects.all()}
         for m in result['brand_mentions']:
             linked_brand = None
             if m.get('is_target_brand'):
                 linked_brand = brand
             else:
-                linked_brand = Brand.objects.filter(name__iexact=m['brand_name']).first()
+                linked_brand = brand_lookup.get(m['brand_name'].lower())
 
             BrandMention.objects.create(
                 response_intelligence=ri,
@@ -459,14 +534,17 @@ class ResponseIntelligenceService:
 
         executions = sampling_run.executions.filter(status='completed')
         total = executions.count()
-        print(f"Processing {total} executions for {brand.name}...")
+        logger.info("Processing %d executions for %s...", total, brand.name)
+
+        from app.brand.models import Brand
+        all_brands = {b.name.lower(): b for b in Brand.objects.all()}
 
         intelligence_list = []
         for i, execution in enumerate(executions, 1):
-            ri = self.process_execution(execution, brand, decision_space)
+            ri = self.process_execution(execution, brand, decision_space, brand_lookup=all_brands)
             intelligence_list.append(ri)
             if i % 10 == 0 or i == total:
-                print(f"  [{i}/{total}] processed")
+                logger.debug("  [%d/%d] processed", i, total)
 
         # Build knowledge graph edges
         for ri in intelligence_list:
@@ -474,7 +552,7 @@ class ResponseIntelligenceService:
 
         # Build competitive snapshot
         self._build_snapshot(sampling_run, brand, intelligence_list)
-        print(f"Done. {len(intelligence_list)} executions processed.")
+        logger.info("Done. %d executions processed.", len(intelligence_list))
         return intelligence_list
 
     def build_knowledge_graph_edges(self, response_intelligence, sampling_run):
@@ -548,11 +626,12 @@ class ResponseIntelligenceService:
             },
         )
         if not created:
-            edge.weight += 1.0
-            edge.observation_count += 1
-            edge.last_seen = now
-            edge.sampling_run = sampling_run
-            edge.save(update_fields=['weight', 'observation_count', 'last_seen', 'sampling_run'])
+            KnowledgeGraphEdge.objects.filter(pk=edge.pk).update(
+                weight=F('weight') + 1.0,
+                observation_count=F('observation_count') + 1,
+                last_seen=now,
+                sampling_run=sampling_run,
+            )
 
     def _build_snapshot(self, sampling_run, brand, intelligence_list):
         """Build or update CompetitiveSnapshot from processed intelligence."""

@@ -12,7 +12,7 @@ from django.shortcuts import render, get_object_or_404
 from django.db.models import Count, Q
 
 from app.brand.models import Brand
-from app.decisionspace.models import DecisionSpace, DecisionPrompt
+from app.decisionspace.models import DecisionSpace, DecisionPrompt, DecisionStage, DecisionDimension
 from app.sampling.models import SamplingRun
 from app.framing.models import DecisionSignal
 from app.influence.models import InfluenceScore
@@ -350,3 +350,45 @@ def run_dashboard(request, brand_id, decision_space_id, run_id):
         'actions': actions,
     }
     return render(request, 'pages/run.html', context)
+
+
+# ─────────────────────────────────────────────
+# Page 5: Prompts Management
+# ─────────────────────────────────────────────
+def prompts_dashboard(request, brand_id, decision_space_id):
+    """Manage prompts: view, add, edit, delete, import/export CSV."""
+    brand = get_object_or_404(Brand, brand_id=brand_id)
+    space = get_object_or_404(
+        DecisionSpace.objects.prefetch_related(
+            'stages__dimensions__prompts'
+        ),
+        id=decision_space_id, brand=brand,
+    )
+
+    total_prompts = 0
+    stages_data = []
+    for stage in space.stages.all().order_by('order'):
+        dims_data = []
+        for dim in stage.dimensions.all().order_by('-weight'):
+            prompts = list(dim.prompts.all().order_by('prompt_set_role', 'prompt_type'))
+            total_prompts += len(prompts)
+            dims_data.append({
+                'id': dim.id,
+                'name': dim.name,
+                'weight': dim.weight,
+                'prompts': prompts,
+            })
+        stages_data.append({
+            'id': stage.id,
+            'name': stage.name,
+            'order': stage.order,
+            'dimensions': dims_data,
+        })
+
+    context = {
+        'brand': brand,
+        'space': space,
+        'stages_data': stages_data,
+        'total_prompts': total_prompts,
+    }
+    return render(request, 'pages/prompts.html', context)

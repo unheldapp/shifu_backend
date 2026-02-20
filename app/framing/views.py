@@ -2,10 +2,11 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 
+from app.accounts.mixins import OrgScopedQuerysetMixin
 from .models import DecisionSignal, FramingAnalysis
 from .serializers import (
     DecisionSignalSerializer,
@@ -23,14 +24,15 @@ class SignalPagination(PageNumberPagination):
     max_page_size = 500
 
 
-class DecisionSignalViewSet(viewsets.ReadOnlyModelViewSet):
+class DecisionSignalViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for querying decision signals.
     Signals are immutable - created only through classification.
     """
     queryset = DecisionSignal.objects.all()
     pagination_class = SignalPagination
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'brand__organization'
     
     def get_serializer_class(self):
         if self.action == 'list':
@@ -39,7 +41,7 @@ class DecisionSignalViewSet(viewsets.ReadOnlyModelViewSet):
     
     def get_queryset(self):
         """Filter by various parameters."""
-        queryset = DecisionSignal.objects.all()
+        queryset = super().get_queryset()
         
         # Filter by brand (using brand__brand_id since brand_id is on Brand model)
         brand_id = self.request.query_params.get('brand', None)
@@ -83,7 +85,7 @@ class DecisionSignalViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def classify_sampling_run(request, run_id):
     """
     Trigger classification for a sampling run.
@@ -132,7 +134,7 @@ def classify_sampling_run(request, run_id):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def get_brand_signals(request, brand_id):
     """
     Get all signals for a specific brand.
@@ -150,7 +152,7 @@ def get_brand_signals(request, brand_id):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def get_run_signals(request, run_id):
     """
     Get all signals for a specific sampling run.
@@ -168,7 +170,7 @@ def get_run_signals(request, run_id):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def get_framing_analysis(request, run_id):
     """
     Get framing analysis for a sampling run and brand.

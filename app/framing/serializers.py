@@ -97,3 +97,4 @@ class DecisionSignalSerializer(serializers.ModelSerializer):
             'id', 'created_at', 'updated_at'
         ]
 
+

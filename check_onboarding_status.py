@@ -84,3 +84,4 @@ else:
     print(f"⚠ ONBOARDING STATUS: {brand.enrichment_status}")
 print("=" * 80)
 
+

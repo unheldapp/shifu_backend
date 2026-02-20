@@ -300,3 +300,298 @@ class ContentBrief(models.Model):
 
     def __str__(self):
         return f"Brief: {self.title[:60]} ({self.content_type})"
+
+
+class ContentGenerationTask(models.Model):
+    """
+    Tracks the multi-agent content generation process for a ContentGap.
+    Orchestrates 5 parallel research agents + 1 synthesis agent to produce
+    publication-ready content.
+    """
+
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('researching', 'Research Agents Running'),
+        ('synthesizing', 'Synthesis Agent Running'),
+        ('drafting', 'Generating Draft Content'),
+        ('fact_checking', 'Fact-Checking'),
+        ('ready_for_review', 'Ready for Review'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('failed', 'Failed'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    # Context
+    content_gap = models.ForeignKey(
+        ContentGap,
+        on_delete=models.CASCADE,
+        related_name='generation_tasks',
+    )
+    content_brief = models.ForeignKey(
+        ContentBrief,
+        on_delete=models.CASCADE,
+        related_name='generation_tasks',
+    )
+
+    # Workflow status
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='pending',
+        db_index=True,
+    )
+
+    # Generated content
+    title = models.CharField(max_length=500, blank=True)
+    body = models.TextField(
+        blank=True,
+        help_text="Generated markdown content with citations",
+    )
+    meta_description = models.CharField(max_length=300, blank=True)
+    suggested_url_slug = models.CharField(max_length=200, blank=True)
+    target_keywords = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Final target keywords: ['keyword1', 'keyword2']",
+    )
+    internal_links = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Suggested internal links: [{anchor_text, target_url}]",
+    )
+    external_citations = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="External sources cited: [{source_name, url, accessed_date}]",
+    )
+
+    # Quality metrics
+    eeat_score = models.IntegerField(
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="E-E-A-T score (0-100): Experience, Expertise, Authoritativeness, Trustworthiness",
+    )
+    readability_grade = models.DecimalField(
+        max_digits=4, decimal_places=1, default=Decimal('0.0'),
+        help_text="Flesch-Kincaid grade level",
+    )
+    citation_count = models.IntegerField(
+        default=0,
+        help_text="Number of external citations included",
+    )
+    word_count = models.IntegerField(default=0)
+    semantic_completeness_score = models.IntegerField(
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="How well content covers the topic (0-100)",
+    )
+
+    # Multi-agent results
+    synthesis_report = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Consolidated findings from synthesis agent",
+    )
+    research_agent_count = models.IntegerField(
+        default=0,
+        help_text="Number of research agents that completed successfully",
+    )
+
+    # Cost tracking
+    total_ai_calls = models.IntegerField(default=0)
+    total_tokens_input = models.IntegerField(default=0)
+    total_tokens_output = models.IntegerField(default=0)
+    ai_cost_usd = models.DecimalField(
+        max_digits=8, decimal_places=4, default=Decimal('0.0000'),
+    )
+
+    # Review & approval
+    reviewer_notes = models.TextField(blank=True)
+    approved_by = models.CharField(max_length=100, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    # Error tracking
+    error_message = models.TextField(blank=True)
+
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['content_gap', '-created_at']),
+            models.Index(fields=['status', '-created_at']),
+            models.Index(fields=['eeat_score', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"Content Generation: {self.title[:60] or 'Untitled'} ({self.status})"
+
+    @property
+    def is_publication_ready(self):
+        """Check if content meets quality thresholds for publication"""
+        return (
+            self.status == 'ready_for_review'
+            and self.eeat_score >= 75
+            and self.citation_count >= 8
+            and self.word_count >= 800
+        )
+
+    @property
+    def cost_per_word(self):
+        """Calculate cost efficiency (USD per word)"""
+        if self.word_count == 0:
+            return Decimal('0.0000')
+        return self.ai_cost_usd / self.word_count
+
+
+class ResearchArtifact(models.Model):
+    """
+    Research output from a single specialized agent in the multi-agent system.
+    Each ContentGenerationTask spawns 5 research agents, each producing one artifact.
+    """
+
+    AGENT_TYPES = [
+        ('competitor_analysis', 'Competitor Analysis Agent'),
+        ('user_intent', 'User Intent & Search Behavior Agent'),
+        ('technical_depth', 'Technical Depth & Expertise Agent'),
+        ('narrative_angle', 'Narrative & Storytelling Agent'),
+        ('seo_optimization', 'SEO & Discoverability Agent'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    generation_task = models.ForeignKey(
+        ContentGenerationTask,
+        on_delete=models.CASCADE,
+        related_name='research_artifacts',
+    )
+
+    agent_name = models.CharField(
+        max_length=30,
+        choices=AGENT_TYPES,
+        db_index=True,
+    )
+
+    # Research findings (structured JSON from agent)
+    findings = models.JSONField(
+        default=dict,
+        help_text="Structured research results from this agent",
+    )
+    key_insights = models.JSONField(
+        default=list,
+        help_text="Top insights: ['insight1', 'insight2']",
+    )
+    recommendations = models.JSONField(
+        default=list,
+        help_text="Agent-specific recommendations: ['rec1', 'rec2']",
+    )
+    confidence_score = models.IntegerField(
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="Agent's confidence in its findings (0-100)",
+    )
+
+    # Execution metadata
+    execution_time_seconds = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal('0.00'),
+    )
+    tokens_used = models.IntegerField(default=0)
+    cost_usd = models.DecimalField(
+        max_digits=8, decimal_places=4, default=Decimal('0.0000'),
+    )
+
+    error_message = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['agent_name']
+        indexes = [
+            models.Index(fields=['generation_task', 'agent_name']),
+        ]
+        unique_together = [['generation_task', 'agent_name']]
+
+    def __str__(self):
+        return f"{self.get_agent_name_display()} — {self.generation_task.title[:40] or 'Untitled'}"
+
+
+class FactCheckResult(models.Model):
+    """
+    Fact-checking result for a specific claim in generated content.
+    Each ContentGenerationTask produces multiple fact-check results.
+    """
+
+    VERIFICATION_STATUS_CHOICES = [
+        ('verified', 'Verified'),
+        ('uncertain', 'Uncertain'),
+        ('false', 'False'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    generation_task = models.ForeignKey(
+        ContentGenerationTask,
+        on_delete=models.CASCADE,
+        related_name='fact_checks',
+    )
+
+    # The claim being checked
+    claim = models.TextField(
+        help_text="The statement from the content being fact-checked",
+    )
+
+    # Verification result
+    verification_status = models.CharField(
+        max_length=10,
+        choices=VERIFICATION_STATUS_CHOICES,
+        db_index=True,
+    )
+    verification_notes = models.TextField(
+        blank=True,
+        help_text="Explanation of verification status",
+    )
+    confidence_score = models.IntegerField(
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="Confidence in verification (0-100)",
+    )
+
+    # Supporting evidence
+    sources = models.JSONField(
+        default=list,
+        help_text="Sources used for verification: [{source_name, url, relevance}]",
+    )
+    source_count = models.IntegerField(
+        default=0,
+        help_text="Number of sources that corroborate this claim",
+    )
+
+    # Location in content
+    paragraph_number = models.IntegerField(
+        default=0,
+        help_text="Which paragraph this claim appears in",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['paragraph_number', '-confidence_score']
+        indexes = [
+            models.Index(fields=['generation_task', 'verification_status']),
+            models.Index(fields=['verification_status', '-confidence_score']),
+        ]
+
+    def __str__(self):
+        return f"[{self.verification_status}] {self.claim[:80]}..."
+
+    @property
+    def is_reliable(self):
+        """Check if this claim meets reliability thresholds"""
+        return (
+            self.verification_status == 'verified'
+            and self.confidence_score >= 80
+            and self.source_count >= 2
+        )

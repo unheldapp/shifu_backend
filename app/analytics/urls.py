@@ -18,4 +18,11 @@ urlpatterns = [
     path('alerts/<int:pk>/read/', views.alert_mark_read, name='alert-mark-read'),
     path('alerts/<int:pk>/dismiss/', views.alert_dismiss, name='alert-dismiss'),
     path('alerts/unread-count/', views.alert_unread_count, name='alert-unread-count'),
+
+    # Competitor Trends
+    path('competitor-trends/', views.competitor_trend_list, name='competitor-trend-list'),
+
+    # Run Summaries
+    path('run-summaries/', views.run_summary_list, name='run-summary-list'),
+    path('run-summaries/latest/', views.run_summary_latest, name='run-summary-latest'),
 ]

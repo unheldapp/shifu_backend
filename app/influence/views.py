@@ -1,10 +1,10 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
-from django.conf import settings
+from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_object_or_404
 
+from app.accounts.mixins import OrgScopedQuerysetMixin
 from .models import InfluenceScore, InfluenceDriver
 from .serializers import (
     InfluenceScoreListSerializer,
@@ -16,13 +16,14 @@ from app.sampling.models import SamplingRun
 from app.brand.models import Brand
 
 
-class InfluenceScoreViewSet(viewsets.ReadOnlyModelViewSet):
+class InfluenceScoreViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for querying influence scores.
     Scores are immutable — created only through computation.
     """
     queryset = InfluenceScore.objects.all()
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'brand__organization'
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -30,7 +31,7 @@ class InfluenceScoreViewSet(viewsets.ReadOnlyModelViewSet):
         return InfluenceScoreDetailSerializer
 
     def get_queryset(self):
-        queryset = InfluenceScore.objects.all()
+        queryset = super().get_queryset()
 
         brand_id = self.request.query_params.get('brand')
         if brand_id:
@@ -49,7 +50,7 @@ class InfluenceScoreViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def compute_influence(request, run_id):
     """
     Trigger influence computation for a sampling run.
@@ -101,7 +102,7 @@ def compute_influence(request, run_id):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def get_brand_scores(request, brand_id):
     """
     Get influence scores for a brand (latest run by default).
@@ -133,7 +134,7 @@ def get_brand_scores(request, brand_id):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def get_run_scores(request, run_id):
     """
     Get all influence scores for a sampling run.
@@ -153,7 +154,7 @@ def get_run_scores(request, run_id):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def get_score_drivers(request, score_id):
     """
     Get the drivers for a specific influence score.

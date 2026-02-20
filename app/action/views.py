@@ -1,10 +1,11 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 
+from app.accounts.mixins import OrgScopedQuerysetMixin
 from .models import ActionPlan, ActionRecommendation, ActionEvidence
 from .serializers import (
     ActionPlanListSerializer,
@@ -18,13 +19,14 @@ from app.sampling.models import SamplingRun
 from app.brand.models import Brand
 
 
-_PERMS = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+_PERMS = [IsAuthenticated]
 
 
-class ActionPlanViewSet(viewsets.ReadOnlyModelViewSet):
+class ActionPlanViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only viewset for action plans."""
     queryset = ActionPlan.objects.all()
     permission_classes = _PERMS
+    org_filter_path = 'brand__organization'
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -32,7 +34,7 @@ class ActionPlanViewSet(viewsets.ReadOnlyModelViewSet):
         return ActionPlanDetailSerializer
 
     def get_queryset(self):
-        qs = ActionPlan.objects.all()
+        qs = super().get_queryset()
         brand_id = self.request.query_params.get('brand')
         if brand_id:
             qs = qs.filter(brand__brand_id=brand_id)
@@ -42,10 +44,11 @@ class ActionPlanViewSet(viewsets.ReadOnlyModelViewSet):
         return qs.select_related('brand', 'sampling_run', 'decision_space').prefetch_related('actions')
 
 
-class ActionRecommendationViewSet(viewsets.ReadOnlyModelViewSet):
+class ActionRecommendationViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only viewset for individual actions."""
     queryset = ActionRecommendation.objects.all()
     permission_classes = _PERMS
+    org_filter_path = 'action_plan__brand__organization'
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -53,7 +56,7 @@ class ActionRecommendationViewSet(viewsets.ReadOnlyModelViewSet):
         return ActionRecommendationDetailSerializer
 
     def get_queryset(self):
-        qs = ActionRecommendation.objects.all()
+        qs = super().get_queryset()
         plan_id = self.request.query_params.get('plan')
         if plan_id:
             qs = qs.filter(action_plan_id=plan_id)
@@ -120,10 +123,15 @@ def generate_action_plan(request, run_id):
 def get_brand_action_plan(request, brand_id):
     """
     GET /api/action/brands/{brand_id}/plan/
-    Get the latest action plan for a brand.
+    Get the action plan for a brand. Filters by sampling_run if provided,
+    otherwise returns the latest plan.
     """
     brand = get_object_or_404(Brand, brand_id=brand_id)
-    plan = ActionPlan.objects.filter(brand=brand).order_by('-created_at').first()
+    plans = ActionPlan.objects.filter(brand=brand)
+    run_id = request.query_params.get('sampling_run')
+    if run_id:
+        plans = plans.filter(sampling_run_id=run_id)
+    plan = plans.order_by('-created_at').first()
     if not plan:
         return Response(
             {'message': 'No action plan found for this brand.'},

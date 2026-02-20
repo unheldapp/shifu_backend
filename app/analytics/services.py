@@ -29,12 +29,13 @@ def _get_stage_weight(stage):
     return 0.2
 
 
-def _severity_from_score(score):
-    if score >= 0.7:
+def _severity_from_impact(score):
+    """Derive severity from business_impact_score (0-10 scale)."""
+    if score >= 7.0:
         return 'critical'
-    if score >= 0.4:
+    if score >= 4.5:
         return 'high'
-    if score >= 0.2:
+    if score >= 2.5:
         return 'medium'
     return 'low'
 
@@ -43,144 +44,151 @@ class VulnerabilityAnalysisService:
 
     @staticmethod
     def analyze_run(sampling_run, brand):
-        """Analyze a sampling run for prompt vulnerabilities."""
+        """Analyze a sampling run for prompt vulnerabilities using DecisionSignal data."""
+        from app.framing.models import DecisionSignal
+        from app.competitor.models import CompetitorAnalysis
+
         # Clear previous results for this run+brand
         PromptVulnerability.objects.filter(sampling_run=sampling_run, brand=brand).delete()
 
-        executions = SamplingPromptExecution.objects.filter(
-            sampling_run=sampling_run, status='completed'
+        signals = DecisionSignal.objects.filter(
+            sampling_run=sampling_run
         ).select_related('prompt', 'prompt__dimension', 'prompt__dimension__stage')
 
-        brand_names_lower = {n.lower() for n in brand.all_names}
+        # Build competitor name lookup from CompetitorAnalysis for this run
+        comp_analyses = CompetitorAnalysis.objects.filter(
+            sampling_run=sampling_run, brand=brand
+        ).select_related('competitor').order_by('-mention_count')
+        top_competitors = [ca.competitor.name for ca in comp_analyses if ca.mention_count > 0]
+
+        import re
         vulnerabilities = []
 
-        for execution in executions:
-            try:
-                ri = execution.intelligence
-            except ResponseIntelligence.DoesNotExist:
-                continue
+        # Type base scores (0-10 scale)
+        TYPE_BASE = {
+            'omission': 6.0,
+            'negative_framing': 5.0,
+            'competitor_preferred': 5.5,
+            'low_position': 3.5,
+        }
 
-            prompt = execution.prompt
-            dimension = prompt.dimension
+        for signal in signals:
+            prompt = signal.prompt
+            dimension = prompt.dimension if prompt else None
             stage = dimension.stage if dimension else None
             dim_weight = float(dimension.weight) if dimension else 0.5
             stage_weight = _get_stage_weight(stage)
-            impact = dim_weight * stage_weight
+            # Importance multiplier: additive blend scaled to 0.5-1.5 range
+            importance = (dim_weight + stage_weight) * 2.0  # 0.5 to 1.3
 
-            mentions = ri.brand_mentions or []
-            brand_mention = None
-            competitor_mentions = []
-            for m in mentions:
-                if m.get('brand_name', '').lower() in brand_names_lower:
-                    brand_mention = m
-                else:
-                    competitor_mentions.append(m)
+            metrics = (signal.metadata or {}).get('computed_metrics', {})
+            extraction = (signal.metadata or {}).get('extraction_summary', {})
+            competitor_count = extraction.get('competitor_mention_count', 0)
 
-            rec_order = ri.recommendation_order or []
-            omissions = ri.omissions or []
+            # Extract competitor name from evidence spans (only when actually present)
+            first_competitor = ''
+            for span in (signal.evidence_spans or []):
+                text = span.get('justification', '') or span.get('text', '')
+                if 'Competitor' in text:
+                    m = re.search(r'Competitor\s+"([^"]+)"', text)
+                    if m:
+                        first_competitor = m.group(1)
+                        break
 
-            # Check omission
-            brand_omitted = any(n.lower() in [o.lower() for o in omissions] for n in brand.all_names)
-            if brand_omitted or (not brand_mention and mentions):
-                top_comp = competitor_mentions[0]['brand_name'] if competitor_mentions else ''
+            # --- Omission vulnerability ---
+            if signal.omission_flag or signal.brand_mentioned == 'not_mentioned':
+                omission_severity = metrics.get('omission_severity', 0.4)
+                # Boost if competitors are present (displacement)
+                displacement_boost = min(competitor_count * 0.3, 1.0)
+                impact = TYPE_BASE['omission'] * importance * (0.7 + omission_severity * 0.3 + displacement_boost * 0.3)
+                impact = min(impact, 10.0)
+                winner = first_competitor
+                detail_parts = [f"Brand '{brand.name}' was omitted from the response."]
+                if competitor_count > 0:
+                    detail_parts.append(f"{competitor_count} competitor(s) mentioned instead.")
                 vulnerabilities.append(PromptVulnerability(
                     brand=brand, sampling_run=sampling_run, prompt=prompt,
-                    vulnerability_type='omission', severity=_severity_from_score(impact),
-                    winning_competitor=top_comp, dimension=dimension, stage=stage,
-                    detail=f"Brand '{brand.name}' was omitted from the response.",
-                    business_impact_score=impact,
-                    evidence={'brand_mentioned': False, 'competitors_mentioned': [m['brand_name'] for m in competitor_mentions]},
-                ))
-
-            if not brand_mention:
-                continue
-
-            brand_sentiment = brand_mention.get('sentiment', 'neutral')
-
-            # Negative framing
-            if brand_sentiment in ('negative', 'mixed'):
-                positive_comps = [m for m in competitor_mentions if m.get('sentiment') == 'positive']
-                if positive_comps:
-                    winner = positive_comps[0]['brand_name']
-                    vulnerabilities.append(PromptVulnerability(
-                        brand=brand, sampling_run=sampling_run, prompt=prompt,
-                        vulnerability_type='negative_framing', severity=_severity_from_score(impact),
-                        winning_competitor=winner, dimension=dimension, stage=stage,
-                        detail=f"Brand '{brand.name}' framed negatively while '{winner}' framed positively.",
-                        business_impact_score=impact,
-                        evidence={'brand_sentiment': brand_sentiment, 'competitor_sentiment': 'positive', 'competitor': winner},
-                    ))
-
-            # Competitor preferred
-            rec_lower = [r.lower() for r in rec_order]
-            brand_in_rec = None
-            for i, r in enumerate(rec_lower):
-                if r in brand_names_lower:
-                    brand_in_rec = i
-                    break
-
-            if rec_order and brand_in_rec is None:
-                # Brand not in recommendations at all but competitors are
-                winner = rec_order[0] if rec_order else ''
-                vulnerabilities.append(PromptVulnerability(
-                    brand=brand, sampling_run=sampling_run, prompt=prompt,
-                    vulnerability_type='competitor_preferred', severity=_severity_from_score(impact),
+                    vulnerability_type='omission', severity=_severity_from_impact(impact),
                     winning_competitor=winner, dimension=dimension, stage=stage,
-                    detail=f"'{winner}' recommended over '{brand.name}' which was not in recommendations.",
-                    business_impact_score=impact,
-                    evidence={'recommendation_order': rec_order, 'brand_position': None},
+                    detail=' '.join(detail_parts),
+                    business_impact_score=round(impact, 1),
+                    evidence={
+                        'brand_mentioned': False,
+                        'competitor_mention_count': competitor_count,
+                        'omission_severity': omission_severity,
+                    },
                 ))
-            elif brand_in_rec is not None and brand_in_rec > 0:
-                winner = rec_order[0]
-                if winner.lower() not in brand_names_lower:
-                    vulnerabilities.append(PromptVulnerability(
-                        brand=brand, sampling_run=sampling_run, prompt=prompt,
-                        vulnerability_type='competitor_preferred', severity=_severity_from_score(impact * 0.8),
-                        winning_competitor=winner, dimension=dimension, stage=stage,
-                        detail=f"'{winner}' recommended ahead of '{brand.name}' (position {brand_in_rec + 1}).",
-                        business_impact_score=impact * 0.8,
-                        evidence={'recommendation_order': rec_order, 'brand_position': brand_in_rec + 1},
-                    ))
+                continue  # Skip other checks — brand not in response
 
-            # Low position
-            if brand_in_rec is not None and brand_in_rec >= 3:
+            # --- Negative framing vulnerability ---
+            if signal.framing in ('negative', 'risk_flagged'):
+                sentiment_score = metrics.get('sentiment_score', 0)
+                severity_boost = 1.0 if signal.framing == 'negative' else 0.7
+                impact = TYPE_BASE['negative_framing'] * importance * severity_boost
+                impact = min(impact, 10.0)
+                winner = first_competitor
+                framing_label = 'negatively' if signal.framing == 'negative' else 'as a risk'
                 vulnerabilities.append(PromptVulnerability(
                     brand=brand, sampling_run=sampling_run, prompt=prompt,
-                    vulnerability_type='low_position', severity=_severity_from_score(impact * 0.6),
-                    winning_competitor=rec_order[0] if rec_order else '', dimension=dimension, stage=stage,
-                    detail=f"Brand '{brand.name}' ranked at position {brand_in_rec + 1} in recommendations.",
-                    business_impact_score=impact * 0.6,
-                    evidence={'recommendation_order': rec_order, 'brand_position': brand_in_rec + 1},
+                    vulnerability_type='negative_framing', severity=_severity_from_impact(impact),
+                    winning_competitor=winner, dimension=dimension, stage=stage,
+                    detail=f"Brand '{brand.name}' framed {framing_label} (sentiment: {sentiment_score:.2f}).",
+                    business_impact_score=round(impact, 1),
+                    evidence={
+                        'framing': signal.framing,
+                        'sentiment_score': sentiment_score,
+                        'brand_role': signal.brand_role,
+                    },
                 ))
 
-            # Feature gap
-            brand_features = set(brand_mention.get('features_attributed', []))
-            for comp in competitor_mentions:
-                comp_features = set(comp.get('features_attributed', []))
-                gap = comp_features - brand_features
-                if gap:
-                    vulnerabilities.append(PromptVulnerability(
-                        brand=brand, sampling_run=sampling_run, prompt=prompt,
-                        vulnerability_type='feature_gap', severity=_severity_from_score(impact * 0.5),
-                        winning_competitor=comp['brand_name'], dimension=dimension, stage=stage,
-                        detail=f"Competitor '{comp['brand_name']}' attributed features not given to '{brand.name}': {', '.join(list(gap)[:5])}.",
-                        business_impact_score=impact * 0.5,
-                        evidence={'brand_features': list(brand_features), 'competitor_features': list(comp_features), 'gap': list(gap)},
-                    ))
+            # --- Competitor preferred vulnerability ---
+            if signal.comparative_position == 'loses':
+                displacement = metrics.get('competitive_displacement', 0)
+                impact = TYPE_BASE['competitor_preferred'] * importance * (0.7 + displacement * 0.3)
+                impact = min(impact, 10.0)
+                winner = first_competitor
+                vulnerabilities.append(PromptVulnerability(
+                    brand=brand, sampling_run=sampling_run, prompt=prompt,
+                    vulnerability_type='competitor_preferred', severity=_severity_from_impact(impact),
+                    winning_competitor=winner, dimension=dimension, stage=stage,
+                    detail=f"Competitor preferred over '{brand.name}' in comparison.",
+                    business_impact_score=round(impact, 1),
+                    evidence={
+                        'comparative_position': signal.comparative_position,
+                        'competitive_displacement': displacement,
+                    },
+                ))
+
+            # --- Low position vulnerability ---
+            list_position = extraction.get('list_position')
+            if list_position is not None and list_position >= 4:
+                impact = TYPE_BASE['low_position'] * importance
+                impact = min(impact, 10.0)
+                vulnerabilities.append(PromptVulnerability(
+                    brand=brand, sampling_run=sampling_run, prompt=prompt,
+                    vulnerability_type='low_position', severity=_severity_from_impact(impact),
+                    winning_competitor=first_competitor, dimension=dimension, stage=stage,
+                    detail=f"Brand '{brand.name}' listed at position {list_position} in recommendations.",
+                    business_impact_score=round(impact, 1),
+                    evidence={
+                        'list_position': list_position,
+                        'in_recommendation_section': extraction.get('in_recommendation_section', False),
+                    },
+                ))
 
         PromptVulnerability.objects.bulk_create(vulnerabilities)
 
-        summary = {
+        summary_result = {
             'total': len(vulnerabilities),
             'by_type': defaultdict(int),
             'by_severity': defaultdict(int),
         }
         for v in vulnerabilities:
-            summary['by_type'][v.vulnerability_type] += 1
-            summary['by_severity'][v.severity] += 1
-        summary['by_type'] = dict(summary['by_type'])
-        summary['by_severity'] = dict(summary['by_severity'])
-        return summary
+            summary_result['by_type'][v.vulnerability_type] += 1
+            summary_result['by_severity'][v.severity] += 1
+        summary_result['by_type'] = dict(summary_result['by_type'])
+        summary_result['by_severity'] = dict(summary_result['by_severity'])
+        return summary_result
 
 
 class NarrativeTrackingService:

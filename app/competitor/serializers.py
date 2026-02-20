@@ -46,3 +46,4 @@ class CompetitorAnalysisSummarySerializer(serializers.Serializer):
     sampling_run_id = serializers.UUIDField()
     run_date = serializers.DateTimeField(required=False, allow_null=True)
 
+

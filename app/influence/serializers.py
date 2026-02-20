@@ -64,3 +64,4 @@ class InfluenceScoreDetailSerializer(serializers.ModelSerializer):
     def get_direction_arrow(self, obj):
         return {'up': '↑', 'down': '↓', 'stable': '→', 'new': '●'}.get(obj.direction, '?')
 
+

@@ -6,3 +6,4 @@ class BrandConfig(AppConfig):
     name = 'app.brand'
     verbose_name = 'Brand Management'
 
+

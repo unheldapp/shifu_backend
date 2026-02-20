@@ -16,4 +16,5 @@ urlpatterns = [
     path('brands/<str:brand_id>/', dashboard_views.brand_dashboard, name='brand_dashboard'),
     path('brands/<str:brand_id>/spaces/<int:decision_space_id>/', dashboard_views.space_dashboard, name='space_dashboard'),
     path('brands/<str:brand_id>/spaces/<int:decision_space_id>/runs/<str:run_id>/', dashboard_views.run_dashboard, name='run_dashboard'),
+    path('brands/<str:brand_id>/spaces/<int:decision_space_id>/prompts/', dashboard_views.prompts_dashboard, name='prompts_dashboard'),
 ]

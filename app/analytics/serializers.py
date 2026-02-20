@@ -1,5 +1,8 @@
 from rest_framework import serializers
-from .models import PromptVulnerability, NarrativeSnapshot, NarrativeShift, CompetitiveAlert
+from .models import (
+    PromptVulnerability, NarrativeSnapshot, NarrativeShift, CompetitiveAlert,
+    CompetitorTrend, DimensionTrend, CategoryBenchmark, RunSummary,
+)
 
 
 class PromptVulnerabilitySerializer(serializers.ModelSerializer):
@@ -62,4 +65,35 @@ class CompetitiveAlertSerializer(serializers.ModelSerializer):
             'title', 'description', 'related_competitor',
             'metric_before', 'metric_after', 'metric_change',
             'sampling_run', 'is_read', 'is_dismissed', 'created_at',
+        ]
+
+
+class CompetitorTrendSerializer(serializers.ModelSerializer):
+    brand_name = serializers.CharField(source='brand.name', read_only=True)
+
+    class Meta:
+        model = CompetitorTrend
+        fields = [
+            'id', 'brand', 'brand_name', 'competitor_name', 'sampling_run',
+            'share_of_voice', 'brand_share_of_voice', 'win_rate', 'mention_rate',
+            'influence_score', 'positive_pct', 'negative_pct', 'neutral_pct',
+            'sov_delta', 'win_rate_delta', 'influence_delta',
+            'stage_breakdown', 'sample_contexts', 'created_at',
+        ]
+
+
+class RunSummarySerializer(serializers.ModelSerializer):
+    brand_name = serializers.CharField(source='brand.name', read_only=True)
+
+    class Meta:
+        model = RunSummary
+        fields = [
+            'id', 'brand', 'brand_name', 'sampling_run',
+            'overall_score', 'previous_overall_score', 'overall_delta', 'overall_direction',
+            'total_signals', 'positive_pct', 'negative_pct', 'cautious_pct',
+            'omission_pct', 'risk_flagged_pct',
+            'competitor_count', 'top_competitor', 'top_competitor_sov', 'brand_sov',
+            'vulnerability_count', 'critical_vulnerabilities',
+            'stage_scores', 'strongest_dimension', 'weakest_dimension',
+            'biggest_gain', 'biggest_drop', 'created_at',
         ]

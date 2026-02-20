@@ -38,3 +38,4 @@ class AuditLogAdmin(admin.ModelAdmin):
         # Allow deletion for cleanup if needed
         return super().has_delete_permission(request, obj)
 
+

@@ -24,11 +24,13 @@
 <!-- Pipeline Controls -->
 <div class="card">
     <div class="card-title">Run Pipeline</div>
-    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
         <button class="btn btn-sm" onclick="startRun('canonical_only', this)">Canonical</button>
         <button class="btn btn-sm" onclick="startRun('exploratory', this)">Exploratory</button>
         <button class="btn btn-sm" onclick="startRun('stress', this)">Stress</button>
         <button class="btn btn-primary btn-sm" onclick="startRun('full', this)">Full Run</button>
+        <span style="border-left: 1px solid var(--border); height: 24px; margin: 0 4px;"></span>
+        <a href="{% url 'common:prompts_dashboard' brand.brand_id space.id %}" class="btn btn-sm">Manage Prompts</a>
     </div>
     <div id="pipeline-progress" style="display: none; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border);">
         <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px;">

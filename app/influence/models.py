@@ -273,3 +273,4 @@ class InfluenceDriver(models.Model):
     def is_negative(self):
         return self.weighted_contribution < Decimal('0')
 
+

@@ -1,3 +1,4 @@
+from django.db import models
 from rest_framework import serializers
 from .models import (
     DecisionSpace, DecisionStage, DecisionDimension,
@@ -141,13 +142,16 @@ class DecisionSpaceDetailSerializer(serializers.ModelSerializer):
 class DecisionSpaceCreateSerializer(serializers.ModelSerializer):
     """Serializer for creating a new decision space."""
     brand_id = serializers.CharField(write_only=True, required=False, help_text="Brand ID to link to (alternative to brand)")
-    
+
     target_market = serializers.ChoiceField(choices=[('B2B', 'B2B'), ('B2C', 'B2C')], help_text="Target market (B2B or B2C)")
     specific_category = serializers.CharField(required=False, allow_blank=True, help_text="Specific category (inherits from brand if not provided)")
-    
+
     class Meta:
         model = DecisionSpace
-        fields = ['brand', 'brand_id', 'vertical', 'target_market', 'specific_category', 'metadata']
+        fields = ['id', 'brand', 'brand_id', 'vertical', 'target_market', 'specific_category', 'version', 'metadata']
+        read_only_fields = ['id', 'version']
+        extra_kwargs = {'brand': {'required': False}}
+        validators = []  # version auto-incremented in create(); skip UniqueTogetherValidator
     
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -182,12 +186,19 @@ class DecisionSpaceCreateSerializer(serializers.ModelSerializer):
         if not specific_category and brand.specific_category:
             specific_category = brand.specific_category
         validated_data['specific_category'] = specific_category
-        
+
         user = self.context['request'].user if self.context.get('request') else None
-        
+
+        # Auto-increment version for same brand + target_market
+        max_version = DecisionSpace.objects.filter(
+            brand=brand,
+            target_market=validated_data.get('target_market', 'B2C'),
+        ).aggregate(models.Max('version'))['version__max'] or 0
+        validated_data['version'] = max_version + 1
+
         decision_space = DecisionSpace.objects.create(
             **validated_data,
-            created_by=user if user.is_authenticated else None
+            created_by=user if (user and user.is_authenticated) else None
         )
         
         # Log creation
@@ -226,11 +237,12 @@ class DecisionPromptCreateSerializer(serializers.ModelSerializer):
         required=False,
         help_text="Numeric score (0.0 to 1.0)"
     )
-    
+
     class Meta:
         model = DecisionPrompt
         fields = [
-            'dimension', 'text', 'confidence_score', 'confidence_level',
+            'dimension', 'text', 'prompt_type', 'prompt_set_role', 'intent_type',
+            'confidence_score', 'confidence_level',
             'source', 'is_validated', 'metadata'
         ]
     

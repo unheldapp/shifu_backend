@@ -6,3 +6,4 @@ class SamplingConfig(AppConfig):
     name = 'app.sampling'
     verbose_name = 'AI Sampling Engine'
 
+

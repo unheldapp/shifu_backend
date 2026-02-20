@@ -3,8 +3,10 @@ from collections import Counter, defaultdict
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
+
+from app.accounts.mixins import OrgScopedQuerysetMixin
 from django.db.models import Q, Avg, Count
 from django.shortcuts import get_object_or_404
 
@@ -20,42 +22,45 @@ from app.brand.models import Brand
 from app.sampling.models import SamplingRun
 
 
-_perms = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+_perms = [IsAuthenticated]
 
 
-class ResponseIntelligenceViewSet(viewsets.ReadOnlyModelViewSet):
+class ResponseIntelligenceViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = ResponseIntelligence.objects.all()
     serializer_class = ResponseIntelligenceSerializer
     permission_classes = _perms
+    org_filter_path = 'sampling_execution__sampling_run__decision_space__brand__organization'
 
     def get_queryset(self):
-        qs = ResponseIntelligence.objects.all()
+        qs = super().get_queryset()
         sampling_run = self.request.query_params.get('sampling_run')
         if sampling_run:
             qs = qs.filter(sampling_execution__sampling_run_id=sampling_run)
         return qs.prefetch_related('mentions')
 
 
-class CompetitiveSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
+class CompetitiveSnapshotViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = CompetitiveSnapshot.objects.all()
     serializer_class = CompetitiveSnapshotSerializer
     permission_classes = _perms
+    org_filter_path = 'brand__organization'
 
     def get_queryset(self):
-        qs = CompetitiveSnapshot.objects.all()
+        qs = super().get_queryset()
         brand = self.request.query_params.get('brand')
         if brand:
             qs = qs.filter(brand__brand_id=brand)
         return qs.select_related('brand', 'sampling_run')
 
 
-class KnowledgeGraphViewSet(viewsets.ReadOnlyModelViewSet):
+class KnowledgeGraphViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = KnowledgeGraphEdge.objects.all()
     serializer_class = KnowledgeGraphEdgeSerializer
     permission_classes = _perms
+    org_filter_path = 'sampling_run__decision_space__brand__organization'
 
     def get_queryset(self):
-        qs = KnowledgeGraphEdge.objects.all()
+        qs = super().get_queryset()
         for param, field in [
             ('source_name', 'source_name__iexact'),
             ('target_name', 'target_name__iexact'),

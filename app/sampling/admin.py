@@ -88,3 +88,4 @@ class SamplingPromptExecutionAdmin(admin.ModelAdmin):
         return obj.prompt.text[:100] + '...' if len(obj.prompt.text) > 100 else obj.prompt.text
     prompt_preview.short_description = 'Prompt'
 
+

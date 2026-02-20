@@ -153,14 +153,14 @@ class CompetitorAnalysis(models.Model):
         )
     
     def get_brand_share_of_voice(self):
-        """Get brand's share of voice for comparison (from DecisionSignals)."""
-        from app.framing.models import DecisionSignal
-        brand_mentions = DecisionSignal.objects.filter(
-            sampling_run=self.sampling_run,
-            brand=self.brand,
-            brand_mentioned__in=['mentioned', 'implicitly_referenced']
-        ).count()
-        if self.total_responses == 0:
-            return Decimal('0.00')
-        return (Decimal(brand_mentions) / Decimal(self.total_responses)) * Decimal('100.00')
+        """Get brand's share of voice using text-matching (same as competitor SOV).
+
+        Uses the CompetitorAnalysisService's text-matching method to ensure
+        apples-to-apples comparison with competitor SOV values.
+        """
+        from app.competitor.services import CompetitorAnalysisService
+        svc = CompetitorAnalysisService()
+        return svc._compute_brand_sov_text_match(
+            self.sampling_run, self.brand, self.total_responses
+        )
 

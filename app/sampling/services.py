@@ -92,13 +92,7 @@ class SamplingService:
     # How many hours back to look for reusable responses
     REUSE_WINDOW_HOURS = 72
 
-    SYSTEM_PROMPT = (
-        "You are an impartial assistant.\n"
-        "Answer factually and neutrally.\n"
-        "Do not promote any brand.\n"
-        "Base your answer on general public information.\n"
-        "Provide a clear, helpful response based on publicly available information."
-    )
+    SYSTEM_PROMPT = "Answer the following question helpfully and accurately."
 
     # All intents use web search — models have outdated training data
     INTENTS_SKIP_WEB_SEARCH = set()
@@ -225,7 +219,7 @@ class SamplingService:
                     prompt=prompt,
                     tier=tier,
                     model=model,
-                    temperature=Decimal('0.0'),
+                    temperature=Decimal('0.4'),
                     execution_context={**execution_context, 'reused_from': str(recent.id)},
                     # Pre-fill response
                     status='completed',
@@ -244,7 +238,7 @@ class SamplingService:
                     prompt=prompt,
                     tier=tier,
                     model=model,
-                    temperature=Decimal('0.0'),
+                    temperature=Decimal('0.4'),
                     execution_context=execution_context,
                 )
             executions.append(exec_obj)
@@ -537,12 +531,6 @@ class SamplingService:
         )
 
         try:
-            full_prompt = (
-                f"{self.SYSTEM_PROMPT}\n\n{prompt_text}\n\n"
-                "IMPORTANT: Use web search to get the most current information "
-                "available. Do not rely on training data that may be outdated."
-            )
-
             response_text = ""
             tokens_used = 0
             prompt_tokens = 0
@@ -561,14 +549,16 @@ class SamplingService:
 
             if enable_web_search:
                 try:
-                    # Use gpt-4o-mini for sampling — gpt-5-mini is a reasoning
-                    # model that burns tokens on CoT and returns empty output.
-                    web_search_model = 'gpt-4o-mini'
+                    # Use the tier-assigned model. Avoid reasoning models (gpt-5-mini)
+                    # for web search as they burn tokens on CoT.
+                    web_search_model = model if 'gpt-5-mini' not in model.lower() else 'gpt-4o-mini'
                     response = self.client.responses.create(
                         model=web_search_model,
                         tools=[{"type": "web_search"}],
-                        input=full_prompt,
+                        instructions=self.SYSTEM_PROMPT,
+                        input=prompt_text,
                         max_output_tokens=1000,
+                        temperature=0.4,
                     )
                     response_text = response.output_text
                     if hasattr(response, 'usage') and response.usage:
@@ -576,22 +566,24 @@ class SamplingService:
                         prompt_tokens = getattr(response.usage, 'prompt_tokens', 0) or getattr(response.usage, 'input_tokens', 0) or 0
                         completion_tokens = getattr(response.usage, 'completion_tokens', 0) or getattr(response.usage, 'output_tokens', 0) or 0
                     else:
-                        tokens_used = len(full_prompt.split()) + len(response_text.split())
-                        prompt_tokens = len(full_prompt.split())
+                        tokens_used = len(prompt_text.split()) + len(response_text.split())
+                        prompt_tokens = len(prompt_text.split())
                         completion_tokens = len(response_text.split())
                 except Exception as e:
                     logger.warning("Web search API failed for %s: %s", execution_id, e)
                     enable_web_search = False
 
-            # Fallback to chat completions (non-reasoning model)
+            # Fallback to chat completions — use tier model (avoid reasoning models)
             if not enable_web_search or not response_text:
+                fallback_model = model if 'gpt-5-mini' not in model.lower() else 'gpt-4o-mini'
                 response = self.client.chat.completions.create(
-                    model='gpt-4o-mini',
+                    model=fallback_model,
                     messages=[
                         {"role": "system", "content": self.SYSTEM_PROMPT},
                         {"role": "user", "content": prompt_text},
                     ],
                     max_completion_tokens=1000,
+                    temperature=0.4,
                 )
                 response_text = response.choices[0].message.content or ""
                 tokens_used = response.usage.total_tokens

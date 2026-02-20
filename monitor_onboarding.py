@@ -92,3 +92,4 @@ except KeyboardInterrupt:
         print(f"\nFinal status: {brand.enrichment_status}")
         print(f"Final prompt count: {current_prompts}/{expected}")
 
+

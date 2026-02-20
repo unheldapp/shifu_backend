@@ -88,7 +88,9 @@ class CompetitorAnalysisService:
                 'analyses_created': 0
             }
         
-        # Get all completed executions (only generic prompts for fair comparison)
+        # Get all completed executions across all prompt types.
+        # Competitors are most often mentioned in brand_aware and brand_specific
+        # responses where the LLM discusses the market context.
         executions = SamplingPromptExecution.objects.filter(
             sampling_run=sampling_run,
             status='completed',
@@ -96,15 +98,12 @@ class CompetitorAnalysisService:
         ).exclude(response_text='').select_related(
             'prompt__dimension__stage'
         )
-        
-        # Filter to generic prompts only (fair comparison)
-        executions = executions.filter(prompt__prompt_type='generic')
-        
+
         total_responses = executions.count()
         if total_responses == 0:
             return {
                 'status': 'no_responses',
-                'message': 'No completed generic prompt responses found',
+                'message': 'No completed prompt responses found',
                 'analyses_created': 0
             }
         
@@ -121,8 +120,11 @@ class CompetitorAnalysisService:
                 'primary_name': comp.name
             }
         
-        # Get brand name variations
+        # Get brand name variations (including aliases for fuzzy matching)
         brand_names = self._get_brand_name_variations(brand.name)
+        if brand.metadata and isinstance(brand.metadata, dict):
+            for alias in brand.metadata.get('aliases', []):
+                brand_names.extend(self._get_brand_name_variations(alias))
         
         # Analyze each competitor
         analyses_created = 0
@@ -223,29 +225,33 @@ class CompetitorAnalysisService:
             
             if not competitor_mentioned:
                 continue
-            
+
             # Competitor is mentioned
             mention_count += 1
             stage_stats[stage_name]['mentions'] += 1
             dimension_stats[dimension_name]['mentions'] += 1
-            
+
             # Check ranking (who appears first - brand or competitor)
             brand_positions = []
             for brand_name in brand_names:
                 pat = self._name_pattern(brand_name)
                 matches = list(pat.finditer(response_text))
                 brand_positions.extend([m.start() for m in matches])
-            
+
             if brand_positions:
                 first_competitor_pos = min(competitor_positions)
                 first_brand_pos = min(brand_positions)
-                
+
                 if first_competitor_pos < first_brand_pos:
                     ranked_above += 1
                     stage_stats[stage_name]['ranked_above'] += 1
                 else:
                     ranked_below += 1
                     stage_stats[stage_name]['ranked_below'] += 1
+            else:
+                # Brand is NOT mentioned but competitor IS → competitor wins
+                ranked_above += 1
+                stage_stats[stage_name]['ranked_above'] += 1
             
             # Analyze framing (simple sentiment analysis)
             framing = self._analyze_framing(response_text, competitor_positions[0])
@@ -353,12 +359,34 @@ class CompetitorAnalysisService:
         Get variations of competitor name for better matching.
 
         Handles:
+          - Parenthetical qualifiers: "Amul (GCMMF)" → "Amul", "GCMMF"
+          - Slash-separated names: "MilkBasket / BBDaily" → "MilkBasket", "BBDaily"
           - Corporate suffixes (Inc, Ltd, LLC, Corp, etc.)
           - Acronyms for multi-word names (2+ words)
           - Common short-form names (e.g. "Johnson & Johnson" → "J&J")
           - Names with special chars (AT&T, 3M stay as-is)
         """
         variations = {name, name.lower()}
+
+        # Strip parenthetical qualifiers: "Amul (GCMMF)" → "Amul" + "GCMMF"
+        paren_match = re.match(r'^(.+?)\s*\(([^)]+)\)\s*$', name)
+        if paren_match:
+            base_before_paren = paren_match.group(1).strip()
+            inside_paren = paren_match.group(2).strip()
+            variations.add(base_before_paren)
+            variations.add(base_before_paren.lower())
+            if len(inside_paren) >= 2:
+                variations.add(inside_paren)
+                variations.add(inside_paren.lower())
+            name = base_before_paren  # use stripped name for further processing
+
+        # Handle slash-separated names: "MilkBasket / BBDaily"
+        if '/' in name:
+            for part in name.split('/'):
+                part = part.strip()
+                if len(part) >= 2:
+                    variations.add(part)
+                    variations.add(part.lower())
 
         # Strip common corporate suffixes
         suffixes = [
@@ -375,11 +403,11 @@ class CompetitorAnalysisService:
                 break
 
         # Acronym: for 2+ word names, build from first letters
+        # Only add if 3+ chars to avoid false positives like "HF"
         words = base_name.split()
         if len(words) >= 2:
-            # Standard acronym (first letter of each word)
             acronym = ''.join(w[0].upper() for w in words if w and w[0].isalpha())
-            if len(acronym) >= 2:
+            if len(acronym) >= 3:
                 variations.add(acronym)
 
         # Handle "&" names: "Johnson & Johnson" → "J&J"
@@ -403,6 +431,8 @@ class CompetitorAnalysisService:
 
         Returns: 'positive', 'neutral', or 'negative'
         """
+        from app.shared.sentiment import POSITIVE_WORDS, NEGATIVE_WORDS
+
         start = max(0, mention_position - 200)
         end = min(len(response_text), mention_position + 200)
         context = response_text[start:end].lower()
@@ -410,17 +440,10 @@ class CompetitorAnalysisService:
         # Tokenize context into words for accurate matching
         context_words = set(re.findall(r'[a-z]+', context))
 
-        positive_words = {
-            'best', 'excellent', 'great', 'recommended', 'top',
-            'leading', 'reliable', 'trusted', 'popular', 'superior',
-        }
-        negative_words = {
-            'poor', 'bad', 'worst', 'avoid', 'unreliable',
-            'issues', 'problems', 'concerns', 'risks', 'inferior',
-        }
-
-        positive_count = len(context_words & positive_words)
-        negative_count = len(context_words & negative_words)
+        # Multi-word entries in the shared sets won't match single tokens,
+        # so intersection naturally filters to single-word entries.
+        positive_count = len(context_words & POSITIVE_WORDS)
+        negative_count = len(context_words & NEGATIVE_WORDS)
 
         if positive_count > negative_count:
             return 'positive'
@@ -460,6 +483,41 @@ class CompetitorAnalysisService:
         score = sov_component + win_component + pos_component + vol_component
         return min(score, Decimal('100.00'))
     
+    def _compute_brand_sov_text_match(
+        self,
+        sampling_run: SamplingRun,
+        brand: Brand,
+        total_responses: int,
+    ) -> Decimal:
+        """
+        Compute brand SOV using the same text-matching methodology as
+        competitor SOV, so the comparison is apples-to-apples.
+        """
+        if total_responses == 0:
+            return Decimal('0.00')
+
+        executions = SamplingPromptExecution.objects.filter(
+            sampling_run=sampling_run,
+            status='completed',
+            response_text__isnull=False,
+        ).exclude(response_text='')
+
+        actual_total = executions.count()
+        if actual_total == 0:
+            return Decimal('0.00')
+
+        brand_names = self._get_brand_name_variations(brand.name)
+        patterns = [self._name_pattern(n) for n in brand_names]
+
+        mentioned = 0
+        for ex in executions.only('response_text'):
+            text = ex.response_text.lower()
+            if any(p.search(text) for p in patterns):
+                mentioned += 1
+
+        sov = (Decimal(mentioned) / Decimal(actual_total)) * Decimal('100.00')
+        return sov.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
     def get_competitor_summary(
         self,
         sampling_run: SamplingRun,
@@ -475,16 +533,11 @@ class CompetitorAnalysisService:
             sampling_run=sampling_run,
             brand=brand
         ).select_related('competitor').order_by('-competitor_influence_score')
-        
-        # Get brand's own share of voice for comparison
-        brand_mentions = DecisionSignal.objects.filter(
-            sampling_run=sampling_run,
-            brand=brand,
-            brand_mentioned__in=['mentioned', 'implicitly_referenced']
-        ).count()
-        
+
+        # Get brand's own share of voice using the same text-matching
+        # methodology as competitor SOV for a fair comparison
         total_responses = analyses.first().total_responses if analyses.exists() else 0
-        brand_sov = (Decimal(brand_mentions) / Decimal(total_responses)) * Decimal('100.00') if total_responses > 0 else Decimal('0.00')
+        brand_sov = self._compute_brand_sov_text_match(sampling_run, brand, total_responses)
         
         competitor_list = []
         for analysis in analyses:
@@ -512,4 +565,5 @@ class CompetitorAnalysisService:
             'sampling_run_id': str(sampling_run.id),
             'run_date': sampling_run.created_at.isoformat() if sampling_run.created_at else None
         }
+
 

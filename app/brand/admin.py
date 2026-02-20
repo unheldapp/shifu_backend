@@ -41,3 +41,4 @@ class BrandAdmin(admin.ModelAdmin):
         return active if active else 'None'
     active_decision_space.short_description = 'Active Decision Space'
 
+

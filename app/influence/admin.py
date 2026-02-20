@@ -42,3 +42,4 @@ class InfluenceDriverAdmin(admin.ModelAdmin):
         'prompt_text', 'stage_name', 'dimension_name', 'created_at'
     ]
 
+

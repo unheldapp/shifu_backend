@@ -4,9 +4,10 @@ API views for Competitor Analysis.
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticatedOrReadOnly, AllowAny
-from django.conf import settings
+from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_object_or_404
+
+from app.accounts.mixins import OrgScopedQuerysetMixin
 
 from .models import CompetitorAnalysis
 from .serializers import CompetitorAnalysisSerializer, CompetitorAnalysisSummarySerializer
@@ -15,18 +16,19 @@ from app.sampling.models import SamplingRun
 from app.brand.models import Brand
 
 
-class CompetitorAnalysisViewSet(viewsets.ReadOnlyModelViewSet):
+class CompetitorAnalysisViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for Competitor Analysis.
     Read-only - analyses are generated, not manually created.
     """
     queryset = CompetitorAnalysis.objects.all()
     serializer_class = CompetitorAnalysisSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'brand__organization'
     
     def get_queryset(self):
         """Filter by sampling_run, brand, or competitor."""
-        queryset = CompetitorAnalysis.objects.all()
+        queryset = super().get_queryset()
         
         sampling_run_id = self.request.query_params.get('sampling_run', None)
         brand_id = self.request.query_params.get('brand', None)
@@ -120,4 +122,5 @@ class CompetitorAnalysisViewSet(viewsets.ReadOnlyModelViewSet):
         analysis = self.get_object()
         serializer = self.get_serializer(analysis)
         return Response(serializer.data)
+
 

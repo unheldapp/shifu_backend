@@ -387,3 +387,4 @@ class ActionEvidence(models.Model):
     def __str__(self):
         return f"Evidence for «{self.action.title}» — {self.framing} ({self.brand_role})"
 
+

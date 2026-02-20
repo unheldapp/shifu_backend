@@ -24,6 +24,7 @@ class StrategicAnalysisService:
     """
 
     MODEL = "gpt-4o-mini"
+    FALLBACK_MODEL = "gpt-4o"
     MAX_COMPLETION_TOKENS = 4000
 
     STRATEGIC_SYSTEM_PROMPT = (
@@ -116,58 +117,56 @@ class StrategicAnalysisService:
     # ── LLM helpers ───────────────────────────────────────────────────────
 
     def _chat(self, system: str, user: str) -> dict:
-        """Single LLM call returning parsed JSON."""
-        response = self.client.chat.completions.create(
-            model=self.MODEL,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            max_completion_tokens=self.MAX_COMPLETION_TOKENS,
-            response_format={"type": "json_object"},
+        """Single LLM call returning parsed JSON.
+
+        Tries the primary MODEL first; falls back to FALLBACK_MODEL on failure.
+        """
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+        for model_to_try in [self.MODEL, self.FALLBACK_MODEL]:
+            try:
+                response = self.client.chat.completions.create(
+                    model=model_to_try,
+                    messages=messages,
+                    max_completion_tokens=self.MAX_COMPLETION_TOKENS,
+                    response_format={"type": "json_object"},
+                )
+                content = response.choices[0].message.content
+                if not content or not content.strip():
+                    logger.warning(
+                        "Empty LLM response from %s (finish_reason=%s), trying next model",
+                        model_to_try,
+                        response.choices[0].finish_reason,
+                    )
+                    continue
+                return self._parse_json(content.strip())
+            except Exception as exc:
+                logger.error(
+                    "Layer 3 _chat failed with model %s: %s", model_to_try, exc
+                )
+                continue
+
+        raise ValueError(
+            "All models failed for Layer 3 strategic analysis "
+            f"(tried {self.MODEL}, {self.FALLBACK_MODEL})"
         )
-        content = response.choices[0].message.content
-        if not content or not content.strip():
-            raise ValueError(
-                f"Empty LLM response (finish_reason="
-                f"{response.choices[0].finish_reason})"
-            )
-        return self._parse_json(content.strip())
 
     @staticmethod
     def _parse_json(text: str) -> dict:
-        """Robust JSON parsing with fallbacks."""
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            pass
-        # Strip markdown fences
-        if text.startswith("```"):
-            lines = text.split("\n")
-            end = len(lines)
-            for i in range(len(lines) - 1, 0, -1):
-                if lines[i].strip() == "```":
-                    end = i
-                    break
-            try:
-                return json.loads("\n".join(lines[1:end]))
-            except json.JSONDecodeError:
-                pass
-        # Extract first balanced {}
-        start = text.find("{")
-        if start != -1:
-            depth = 0
-            for i in range(start, len(text)):
-                if text[i] == "{":
-                    depth += 1
-                elif text[i] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        try:
-                            return json.loads(text[start : i + 1])
-                        except json.JSONDecodeError:
-                            break
-        raise ValueError(f"Cannot parse JSON: {text[:200]}…")
+        """Robust JSON parsing with fallbacks.
+
+        Delegates to the shared string-aware parser. Raises ValueError
+        when the text cannot be parsed (preserving the original contract).
+        """
+        from app.shared.json_parser import parse_llm_json
+        result = parse_llm_json(text, expected_type=dict)
+        if not result and text and text.strip():
+            # The original method raised on failure; preserve that contract.
+            raise ValueError(f"Cannot parse JSON: {text[:200]}...")
+        return result
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -184,7 +183,7 @@ class StrategicAnalysisService:
         target = aggregated_data.get("target_brand", "Unknown")
         user_prompt = self.STRATEGIC_USER_TEMPLATE.format(
             target_brand=target,
-            data_json=json.dumps(aggregated_data, indent=2, default=str),
+            data_json=json.dumps(aggregated_data, default=str),
         )
 
         logger.info(
@@ -212,8 +211,8 @@ class StrategicAnalysisService:
         via a single LLM call.
         """
         user_prompt = self.COMPARISON_USER_TEMPLATE.format(
-            previous_json=json.dumps(previous_data, indent=2, default=str),
-            current_json=json.dumps(current_data, indent=2, default=str),
+            previous_json=json.dumps(previous_data, default=str),
+            current_json=json.dumps(current_data, default=str),
         )
 
         result = self._chat(self.COMPARISON_SYSTEM_PROMPT, user_prompt)
@@ -237,10 +236,10 @@ class StrategicAnalysisService:
         the structure expected by analyze_sampling_run.
 
         Each item should have at minimum:
-          - brands_mentioned: list[dict] with keys name, sentiment
-                              (positive/negative/neutral float), features (list[str])
+          - brand_mentions: list[dict] with keys name, sentiment
+                           (positive/negative/neutral float), features (list[str])
           - share_of_voice: dict[str, float]  (brand -> fraction)
-          - recommended_brands: list[str]  (ordered — first = top recommendation)
+          - recommendation_order: list[str]  (ordered — first = top recommendation)
 
         Works with Django model instances (attribute access) or plain dicts.
         """
@@ -277,18 +276,18 @@ class StrategicAnalysisService:
                 else (lambda k, d=None: getattr(item, k, d))
             )
 
-            # --- brands_mentioned ---
-            brands_mentioned = _get("brands_mentioned") or []
-            if isinstance(brands_mentioned, str):
+            # --- brand_mentions ---
+            brand_mentions = _get("brand_mentions") or []
+            if isinstance(brand_mentions, str):
                 try:
-                    brands_mentioned = json.loads(brands_mentioned)
+                    brand_mentions = json.loads(brand_mentions)
                 except (json.JSONDecodeError, TypeError):
-                    brands_mentioned = []
+                    brand_mentions = []
 
             response_brand_names: list = []
-            for bm in brands_mentioned:
+            for bm in brand_mentions:
                 if isinstance(bm, dict):
-                    name = bm.get("name", "")
+                    name = bm.get("brand_name", "") or bm.get("name", "")
                 elif isinstance(bm, str):
                     name = bm
                 else:
@@ -299,16 +298,22 @@ class StrategicAnalysisService:
                 mention_counts[name] += 1
                 all_brands_seen.add(name)
 
-                # sentiment
+                # sentiment — Layer 2 stores scores in 'sentiment_scores' (dict)
+                # and overall label in 'sentiment' (string)
                 if isinstance(bm, dict):
+                    scores = bm.get("sentiment_scores") or {}
+                    if not isinstance(scores, dict):
+                        # Fallback: if sentiment itself is a dict, use it
+                        scores = bm.get("sentiment", {}) if isinstance(bm.get("sentiment"), dict) else {}
                     for key in ("positive", "negative", "neutral"):
-                        val = bm.get("sentiment", {}).get(key) if isinstance(bm.get("sentiment"), dict) else None
+                        val = scores.get(key)
                         if val is not None:
                             sentiment_sums[name][key] += float(val)
-                    sentiment_counts[name] += 1
+                    if any(scores.get(k) is not None for k in ("positive", "negative", "neutral")):
+                        sentiment_counts[name] += 1
 
-                    # features
-                    feats = bm.get("features") or []
+                    # features — Layer 2 stores under 'features_attributed'
+                    feats = bm.get("features_attributed") or bm.get("features") or []
                     if isinstance(feats, list):
                         features_per_brand[name].update(feats)
 
@@ -334,8 +339,8 @@ class StrategicAnalysisService:
                     except (ValueError, TypeError):
                         pass
 
-            # --- recommended_brands (top 3 count) ---
-            recs = _get("recommended_brands") or []
+            # --- recommendation_order (top 3 count) ---
+            recs = _get("recommendation_order") or []
             if isinstance(recs, str):
                 try:
                     recs = json.loads(recs)

@@ -6,10 +6,20 @@ from django.core.validators import RegexValidator
 class Brand(models.Model):
     """
     Brand model for managing brand information and onboarding.
-    
+
     Enhanced with rich profile data that feeds into AI prompt generation,
     competitor discovery, and influence scoring pipelines.
     """
+    # ── Organization (multi-tenancy) ──────────────────────────────────
+    organization = models.ForeignKey(
+        'accounts.Organization',
+        on_delete=models.CASCADE,
+        related_name='brands',
+        null=True,
+        blank=True,
+        help_text="Organization that owns this brand",
+    )
+
     ONBOARDING_STATUS_CHOICES = [
         ('pending', 'Pending'),
         ('in_progress', 'In Progress'),
@@ -266,13 +276,11 @@ class Brand(models.Model):
         names = set()
         if self.known_competitors:
             names.update(self.known_competitors)
-        # Add from decision space CompetitorContext if available
-        active_space = self.active_decision_space
-        if active_space:
-            from app.decisionspace.models import CompetitorContext
-            db_comps = CompetitorContext.objects.filter(
-                decision_space=active_space
-            ).values_list('name', flat=True)
-            names.update(db_comps)
+        # Add from ALL decision spaces' CompetitorContext records
+        from app.decisionspace.models import CompetitorContext
+        db_comps = CompetitorContext.objects.filter(
+            decision_space__brand=self
+        ).values_list('name', flat=True)
+        names.update(db_comps)
         return sorted(names)
 

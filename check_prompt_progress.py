@@ -84,3 +84,4 @@ elif brand.enrichment_status == 'completed':
 elif brand.enrichment_status == 'failed':
     print("✗ Process failed!")
 
+

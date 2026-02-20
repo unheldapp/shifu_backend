@@ -6,3 +6,4 @@ class FramingConfig(AppConfig):
     name = 'app.framing'
     verbose_name = 'Brand & Framing Detection'
 
+

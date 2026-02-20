@@ -1,11 +1,14 @@
 import logging
+import threading
 
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
 
+from app.accounts.mixins import OrgScopedQuerysetMixin
+from app.accounts.permissions import IsOrgMember, IsOrgViewer
 from .models import Brand
 from .serializers import BrandListSerializer, BrandDetailSerializer, BrandCreateSerializer
 from .tasks import run_brand_enrichment, run_brand_re_enrichment
@@ -13,10 +16,37 @@ from .tasks import run_brand_enrichment, run_brand_re_enrichment
 logger = logging.getLogger(__name__)
 
 
-class BrandViewSet(viewsets.ModelViewSet):
+def _run_enrichment_sync(brand_pk):
+    """Run enrichment synchronously in a background thread (Celery fallback)."""
+    import django
+    django.setup()
+    from app.brand.models import Brand
+    from app.brand.services import BrandEnrichmentService
+
+    try:
+        brand = Brand.objects.get(pk=brand_pk)
+        service = BrandEnrichmentService()
+        service.enrich_brand(brand)
+
+        brand.refresh_from_db()
+        brand.onboarding_status = 'active'
+        brand.save(update_fields=['onboarding_status'])
+        logger.info("Sync enrichment complete for brand pk=%s", brand_pk)
+    except Exception as exc:
+        logger.exception("Sync enrichment failed for brand pk=%s: %s", brand_pk, exc)
+        try:
+            brand = Brand.objects.get(pk=brand_pk)
+            brand.onboarding_status = 'in_progress'
+            brand.enrichment_status = 'failed'
+            brand.save(update_fields=['onboarding_status', 'enrichment_status'])
+        except Exception:
+            pass
+
+
+class BrandViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Brand CRUD operations and onboarding.
-    
+
     Endpoints:
       POST   /api/brands/                    — Create a brand (starts onboarding)
       GET    /api/brands/                    — List all brands
@@ -29,7 +59,8 @@ class BrandViewSet(viewsets.ModelViewSet):
       GET    /api/brands/{brand_id}/competitors/   — List all competitors
     """
     queryset = Brand.objects.all()
-    permission_classes = [AllowAny] if settings.DEBUG else []
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'organization'
     lookup_field = 'brand_id'  # Use brand_id instead of pk for URL lookup
     
     def get_serializer_class(self):
@@ -41,7 +72,7 @@ class BrandViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         """Filter by various parameters."""
-        queryset = Brand.objects.all()
+        queryset = super().get_queryset()
         
         # Filter by onboarding status
         onboarding_status = self.request.query_params.get('onboarding_status', None)
@@ -99,20 +130,57 @@ class BrandViewSet(viewsets.ModelViewSet):
         brand.onboarding_status = 'enriching'
         brand.enrichment_status = 'running'
         brand.save(update_fields=['onboarding_status', 'enrichment_status'])
-        
-        # Dispatch enrichment to Celery worker
-        run_brand_enrichment.delay(brand.pk)
-        
+
+        # Try Celery first, fall back to sync thread if broker is unavailable
+        dispatch_mode = 'celery'
+        try:
+            run_brand_enrichment.delay(brand.pk)
+        except Exception as exc:
+            logger.warning(
+                "Celery dispatch failed (%s) — falling back to sync thread for brand %s",
+                exc, brand.brand_id,
+            )
+            dispatch_mode = 'sync'
+            thread = threading.Thread(
+                target=_run_enrichment_sync,
+                args=(brand.pk,),
+                daemon=True,
+            )
+            thread.start()
+
         serializer = BrandDetailSerializer(brand)
         return Response({
             'message': 'Enrichment started. Poll enrichment_status endpoint to check progress.',
             'brand': serializer.data,
+            'dispatch_mode': dispatch_mode,
         })
     
     @action(detail=True, methods=['get'])
     def enrichment_status(self, request, **kwargs):
-        """Check the current enrichment status of a brand."""
+        """Check the current enrichment status of a brand, including step-level progress."""
         brand = self.get_object()
+        meta = brand.metadata or {}
+        progress = meta.get('enrichment_progress', {})
+
+        from .services import BrandEnrichmentService
+        steps_def = BrandEnrichmentService.ENRICHMENT_STEPS
+        steps_completed = progress.get('steps_completed', [])
+        current_step = progress.get('current_step')
+
+        steps = []
+        for s in steps_def:
+            if s['key'] in steps_completed:
+                step_status = 'completed'
+            elif s['key'] == current_step:
+                step_status = 'running'
+            else:
+                step_status = 'pending'
+            steps.append({
+                'key': s['key'],
+                'label': s['label'],
+                'status': step_status,
+            })
+
         return Response({
             'brand_id': brand.brand_id,
             'name': brand.name,
@@ -122,6 +190,9 @@ class BrandViewSet(viewsets.ModelViewSet):
             'has_ai_enrichment': bool(brand.ai_enrichment),
             'has_decision_space': brand.decision_spaces.exists(),
             'decision_spaces_count': brand.decision_spaces.count(),
+            'steps': steps,
+            'completed_count': len(steps_completed),
+            'total_steps': len(steps_def),
         })
     
     @action(detail=True, methods=['post'])
@@ -171,30 +242,34 @@ class BrandViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def competitors(self, request, **kwargs):
         """
-        Get all competitors for this brand (from known_competitors + DB).
+        Get all competitors for this brand (from known_competitors + all decision spaces).
         """
         brand = self.get_object()
-        
+
         # Known competitors (user-provided)
         known = [
             {'name': c, 'type': 'primary', 'source': 'user_provided'}
             for c in (brand.known_competitors or [])
         ]
-        
-        # AI-discovered competitors (from active decision space)
+
+        # AI-discovered competitors (from ALL decision spaces, deduplicated by name)
         ai_discovered = []
-        active_space = brand.active_decision_space
-        if active_space:
-            from app.decisionspace.models import CompetitorContext
-            for comp in CompetitorContext.objects.filter(decision_space=active_space):
-                ai_discovered.append({
-                    'name': comp.name,
-                    'type': comp.competitor_type,
-                    'source': 'ai_discovered',
-                    'description': comp.metadata.get('description', '') if comp.metadata else '',
-                    'overlap_area': comp.metadata.get('overlap_area', '') if comp.metadata else '',
-                })
-        
+        seen_names = set()
+        from app.decisionspace.models import CompetitorContext
+        for comp in CompetitorContext.objects.filter(
+            decision_space__brand=brand
+        ).select_related('decision_space'):
+            if comp.name.lower() in seen_names:
+                continue
+            seen_names.add(comp.name.lower())
+            ai_discovered.append({
+                'name': comp.name,
+                'type': comp.competitor_type,
+                'source': 'ai_discovered',
+                'description': comp.metadata.get('description', '') if comp.metadata else '',
+                'overlap_area': comp.metadata.get('overlap_area', '') if comp.metadata else '',
+            })
+
         return Response({
             'brand': brand.name,
             'known_competitors': known,

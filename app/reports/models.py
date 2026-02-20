@@ -8,6 +8,7 @@ class GeneratedReport(models.Model):
         ('sampling_run', 'Sampling Run Report'),
         ('influence_scorecard', 'Influence Scorecard'),
         ('vulnerability_report', 'Vulnerability Report'),
+        ('comprehensive', 'Comprehensive Report'),
     ]
 
     FORMAT_CHOICES = [

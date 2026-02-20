@@ -72,3 +72,4 @@ class DecisionSignalAdmin(admin.ModelAdmin):
         return "\n".join(display)
     evidence_spans_display.short_description = 'Evidence Spans'
 
+

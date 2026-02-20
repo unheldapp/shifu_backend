@@ -47,7 +47,7 @@ class InfluenceModelingService:
         self,
         framing_polarity=None,
         role_multiplier=None,
-        comparative_bonus=None,
+        comparative_factor=None,
         omission_penalty=None,
         stage_weights=None,
     ):
@@ -61,8 +61,8 @@ class InfluenceModelingService:
                 'primary_recommendation': 1.0, 'secondary_option': 0.6,
                 'neutral_reference': 0.3, 'negative_example': -0.8, 'not_present': 0.0,
             },
-            'comparative_bonus': {
-                'wins': 0.3, 'loses': -0.3, 'mixed': 0.0, 'uncompared': 0.0,
+            'comparative_factor': {
+                'wins': 1.3, 'loses': 0.7, 'mixed': 1.0, 'uncompared': 1.0,
             },
             'omission_penalty': -0.5,
             'stage_weights': {
@@ -75,8 +75,8 @@ class InfluenceModelingService:
             getattr(django_settings, 'INFLUENCE_FRAMING_POLARITY', _defaults['framing_polarity']))
         self.role_multiplier = role_multiplier or self._to_decimal_dict(
             getattr(django_settings, 'INFLUENCE_ROLE_MULTIPLIER', _defaults['role_multiplier']))
-        self.comparative_bonus = comparative_bonus or self._to_decimal_dict(
-            getattr(django_settings, 'INFLUENCE_COMPARATIVE_BONUS', _defaults['comparative_bonus']))
+        self.comparative_factor = comparative_factor or self._to_decimal_dict(
+            getattr(django_settings, 'INFLUENCE_COMPARATIVE_FACTOR', _defaults['comparative_factor']))
         self.omission_penalty = omission_penalty if omission_penalty is not None else Decimal(str(
             getattr(django_settings, 'INFLUENCE_OMISSION_PENALTY', _defaults['omission_penalty'])))
         self.stage_weights = stage_weights or self._to_decimal_dict(
@@ -443,7 +443,7 @@ class InfluenceModelingService:
         Rules:
             - Brand not mentioned + no omission → 0.0
             - Brand not mentioned + omission → OMISSION_PENALTY * confidence
-            - Brand mentioned → polarity * role_multiplier * confidence + comparative_bonus
+            - Brand mentioned → polarity * role_multiplier * confidence * comparative_factor
         """
         mentioned = signal.brand_mentioned
         confidence = Decimal(str(signal.confidence_score))
@@ -456,9 +456,9 @@ class InfluenceModelingService:
         # Brand mentioned or implicitly_referenced
         polarity = self.framing_polarity.get(signal.framing, Decimal('0.0'))
         role_mult = self.role_multiplier.get(signal.brand_role, Decimal('0.0'))
-        comp_bonus = self.comparative_bonus.get(signal.comparative_position, Decimal('0.0'))
+        comp_factor = self.comparative_factor.get(signal.comparative_position, Decimal('1.0'))
 
-        score = polarity * role_mult * confidence + comp_bonus
+        score = polarity * role_mult * confidence * comp_factor
 
         # Clamp to [-1, +1]
         score = max(Decimal('-1.0'), min(Decimal('1.0'), score))
@@ -494,9 +494,16 @@ class InfluenceModelingService:
 
     @staticmethod
     def _normalize(raw_score):
-        """Map raw score (-1..+1) to display score (0..100)."""
+        """Map raw score (-1..+1) to display score (0..100).
+
+        Uses tanh amplification to expand mid-range differences.
+        Most dimension scores cluster around -0.3..+0.5 with linear mapping,
+        producing a tight 40-65 display range.  tanh(raw * 1.5) stretches
+        that band to ~30-75, giving more readable differentiation.
+        """
         raw = float(raw_score)
-        norm = (raw + 1.0) / 2.0 * 100.0
+        amplified = math.tanh(raw * 1.5)
+        norm = (amplified + 1.0) / 2.0 * 100.0
         norm = max(0.0, min(100.0, norm))
         return Decimal(str(round(norm, 2)))
 

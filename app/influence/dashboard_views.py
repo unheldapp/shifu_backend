@@ -124,3 +124,4 @@ def influence_dashboard(request, brand_id=None, decision_space_id=None, run_id=N
 
     return render(request, 'influence/dashboard.html', context)
 
+

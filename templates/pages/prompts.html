@@ -1,0 +1,636 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}Manage Prompts — {{ space.brand.name }} (v{{ space.version }}){% endblock %}
+
+{% block extra_css %}
+/* ── Prompts page styles ── */
+.action-bar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 24px;
+}
+.action-bar-right {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+}
+
+.stage-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    margin-bottom: 16px;
+    overflow: hidden;
+}
+.stage-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px;
+    cursor: pointer;
+    user-select: none;
+    border-bottom: 1px solid var(--border);
+}
+.stage-header:hover { background: var(--surface-hover); }
+.stage-header h2 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0;
+}
+.stage-toggle {
+    font-size: 12px;
+    color: var(--text-muted);
+    transition: transform 0.2s;
+}
+.stage-toggle.collapsed { transform: rotate(-90deg); }
+.stage-body { padding: 0; }
+.stage-body.collapsed { display: none; }
+
+.dim-section {
+    border-bottom: 1px solid var(--border);
+}
+.dim-section:last-child { border-bottom: none; }
+.dim-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 24px;
+    background: rgba(255,255,255,0.02);
+}
+.dim-header h3 {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin: 0;
+}
+.dim-header .dim-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.prompt-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.prompt-table th {
+    text-align: left;
+    padding: 8px 16px 8px 24px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-bottom: 1px solid var(--border);
+}
+.prompt-table td {
+    padding: 10px 16px 10px 24px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+}
+.prompt-table tbody tr:hover { background: var(--surface-hover); }
+.prompt-table tbody tr:last-child td { border-bottom: none; }
+.prompt-table .col-check { width: 36px; padding-right: 0; }
+.prompt-table .col-text { min-width: 300px; }
+.prompt-table .col-type { width: 120px; white-space: nowrap; }
+.prompt-table .col-role { width: 100px; white-space: nowrap; }
+.prompt-table .col-source { width: 100px; white-space: nowrap; }
+.prompt-table .col-actions { width: 100px; white-space: nowrap; text-align: right; padding-right: 24px; }
+.prompt-table th.col-actions { text-align: right; padding-right: 24px; }
+
+.prompt-text {
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    display: block;
+    word-break: break-word;
+}
+.prompt-text:hover { border-color: var(--border); }
+
+.edit-area {
+    width: 100%;
+    min-height: 60px;
+    background: var(--bg);
+    border: 1px solid var(--accent);
+    color: var(--text);
+    padding: 8px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-family: inherit;
+    resize: vertical;
+}
+.edit-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+}
+.btn-icon:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border); }
+.btn-icon.danger:hover { color: var(--danger); }
+
+.btn-danger {
+    background: var(--danger-bg);
+    border-color: rgba(248,81,73,0.3);
+    color: var(--danger);
+}
+.btn-danger:hover {
+    background: rgba(248,81,73,0.2);
+    border-color: rgba(248,81,73,0.5);
+    color: var(--danger);
+}
+
+/* Add-prompt panel */
+.add-panel {
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    margin-bottom: 16px;
+}
+.add-panel.visible { display: block; }
+.add-panel .form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+.add-panel .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.add-panel .form-group.full { grid-column: 1 / -1; }
+.add-panel textarea {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-family: inherit;
+    resize: vertical;
+    min-height: 60px;
+}
+.add-panel textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+/* Import panel */
+.import-panel {
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    margin-bottom: 16px;
+}
+.import-panel.visible { display: block; }
+.import-result {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: var(--radius);
+    font-size: 13px;
+}
+
+/* Toast */
+.toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    padding: 12px 20px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-weight: 500;
+    z-index: 1000;
+    opacity: 0;
+    transform: translateY(10px);
+    transition: all 0.3s;
+    pointer-events: none;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast.success { background: var(--success); color: #fff; }
+.toast.error { background: var(--danger); color: #fff; }
+
+input[type="file"] {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-family: inherit;
+}
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'common:master_dashboard' %}">Home</a>
+    <span class="sep">/</span>
+    <a href="{% url 'common:brand_dashboard' brand.brand_id %}">{{ brand.name }}</a>
+    <span class="sep">/</span>
+    <a href="{% url 'common:space_dashboard' brand.brand_id space.id %}">v{{ space.version }}</a>
+    <span class="sep">/</span>
+    <span class="current">Prompts</span>
+</div>
+{% endblock %}
+
+{% block page_header %}
+<div class="page-header">
+    <h1>Manage Prompts</h1>
+    <div class="subtitle">{{ brand.name }} (v{{ space.version }}) &mdash; {{ total_prompts }} prompt{{ total_prompts|pluralize }}</div>
+</div>
+{% endblock %}
+
+{% block content %}
+
+<!-- Action Bar -->
+<div class="action-bar">
+    <button class="btn btn-primary btn-sm" onclick="toggleAddPanel()">+ Add Prompt</button>
+    <button class="btn btn-sm" onclick="toggleImportPanel()">Import CSV</button>
+    <a href="/api/decisionspace/spaces/{{ space.id }}/export-prompts-csv/" class="btn btn-sm">Export CSV</a>
+    <div class="action-bar-right">
+        <button class="btn btn-danger btn-sm" id="bulk-delete-btn" style="display:none;" onclick="bulkDelete()">Delete Selected (<span id="sel-count">0</span>)</button>
+    </div>
+</div>
+
+<!-- Add Prompt Panel -->
+<div class="add-panel" id="add-panel">
+    <div class="card-title" style="margin-bottom: 12px;">Add New Prompt</div>
+    <div class="form-row">
+        <div class="form-group">
+            <label for="add-stage">Stage</label>
+            <select id="add-stage" onchange="filterDimensions()">
+                <option value="">Select stage...</option>
+                {% for stage in stages_data %}
+                <option value="{{ stage.id }}">{{ stage.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="add-dimension">Dimension</label>
+            <select id="add-dimension">
+                <option value="">Select dimension...</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="add-type">Type</label>
+            <select id="add-type">
+                <option value="generic">Generic</option>
+                <option value="brand_aware">Brand Aware</option>
+                <option value="brand_specific">Brand Specific</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="add-role">Role</label>
+            <select id="add-role">
+                <option value="canonical">Canonical</option>
+                <option value="exploratory" selected>Exploratory</option>
+                <option value="stress">Stress</option>
+            </select>
+        </div>
+    </div>
+    <div class="form-row">
+        <div class="form-group full">
+            <label for="add-text">Prompt Text</label>
+            <textarea id="add-text" placeholder="Enter prompt text..."></textarea>
+        </div>
+    </div>
+    <div style="display: flex; gap: 8px;">
+        <button class="btn btn-primary btn-sm" onclick="addPrompt()">Save Prompt</button>
+        <button class="btn btn-sm" onclick="toggleAddPanel()">Cancel</button>
+    </div>
+</div>
+
+<!-- Import CSV Panel -->
+<div class="import-panel" id="import-panel">
+    <div class="card-title" style="margin-bottom: 12px;">Import Prompts from CSV</div>
+    <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px;">
+        CSV columns: <code style="color: var(--accent);">stage, dimension, text, prompt_type, prompt_set_role, source, intent_type</code>
+    </p>
+    <div style="display: flex; gap: 8px; align-items: center;">
+        <input type="file" id="csv-file" accept=".csv">
+        <button class="btn btn-primary btn-sm" onclick="importCSV()">Upload</button>
+        <button class="btn btn-sm" onclick="toggleImportPanel()">Cancel</button>
+    </div>
+    <div id="import-result"></div>
+</div>
+
+<!-- Stage Sections -->
+{% for stage in stages_data %}
+<div class="stage-card">
+    <div class="stage-header" onclick="toggleStage(this)">
+        <h2>{{ stage.name }} <span style="color: var(--text-muted); font-weight: 400; font-size: 13px;">
+            ({% with dim_count=stage.dimensions|length %}{{ dim_count }} dimension{{ dim_count|pluralize }}{% endwith %})</span>
+        </h2>
+        <span class="stage-toggle">&#9660;</span>
+    </div>
+    <div class="stage-body">
+        {% for dim in stage.dimensions %}
+        <div class="dim-section">
+            <div class="dim-header">
+                <h3>{{ dim.name }}</h3>
+                <span class="dim-meta">Weight: {{ dim.weight }} &middot; {{ dim.prompts|length }} prompt{{ dim.prompts|pluralize }}</span>
+            </div>
+            {% if dim.prompts %}
+            <table class="prompt-table">
+                <thead>
+                    <tr>
+                        <th class="col-check"><input type="checkbox" onchange="toggleDimCheckboxes(this, {{ dim.id }})"></th>
+                        <th class="col-text">Prompt</th>
+                        <th class="col-type">Type</th>
+                        <th class="col-role">Role</th>
+                        <th class="col-source">Source</th>
+                        <th class="col-actions">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in dim.prompts %}
+                    <tr id="row-{{ p.id }}">
+                        <td class="col-check">
+                            <input type="checkbox" class="prompt-check" data-dim="{{ dim.id }}" value="{{ p.id }}" onchange="updateSelCount()">
+                        </td>
+                        <td class="col-text">
+                            <span class="prompt-text" id="text-{{ p.id }}" onclick="startEdit({{ p.id }})">{{ p.text }}</span>
+                        </td>
+                        <td class="col-type">
+                            <span class="badge badge-muted">{{ p.prompt_type }}</span>
+                        </td>
+                        <td class="col-role">
+                            <span class="badge {% if p.prompt_set_role == 'canonical' %}badge-accent{% elif p.prompt_set_role == 'stress' %}badge-warning{% else %}badge-muted{% endif %}">
+                                {{ p.prompt_set_role }}
+                            </span>
+                        </td>
+                        <td class="col-source">
+                            <span class="text-muted text-sm">{{ p.source }}</span>
+                        </td>
+                        <td class="col-actions">
+                            <button class="btn-icon" onclick="startEdit({{ p.id }})" title="Edit">&#9998;</button>
+                            <button class="btn-icon danger" onclick="deletePrompt({{ p.id }})" title="Delete">&#10005;</button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div style="padding: 16px 24px; font-size: 13px; color: var(--text-muted);">No prompts in this dimension.</div>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% empty %}
+<div class="card">
+    <div class="empty">
+        <h3>No stages configured</h3>
+        <p>This decision space has no stages or dimensions yet.</p>
+    </div>
+</div>
+{% endfor %}
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SPACE_ID = {{ space.id }};
+const CSRF = getCookie('csrftoken');
+
+// Dimension data for the add-prompt form
+const DIMENSIONS_BY_STAGE = {
+    {% for stage in stages_data %}
+    '{{ stage.id }}': [
+        {% for dim in stage.dimensions %}
+        { id: {{ dim.id }}, name: '{{ dim.name|escapejs }}' },
+        {% endfor %}
+    ],
+    {% endfor %}
+};
+
+// ── Stage collapse ──
+function toggleStage(header) {
+    const body = header.nextElementSibling;
+    const arrow = header.querySelector('.stage-toggle');
+    body.classList.toggle('collapsed');
+    arrow.classList.toggle('collapsed');
+}
+
+// ── Inline editing ──
+function startEdit(promptId) {
+    const el = document.getElementById('text-' + promptId);
+    if (el.querySelector('textarea')) return;
+    const currentText = el.textContent.trim();
+    el.innerHTML = '';
+    const ta = document.createElement('textarea');
+    ta.className = 'edit-area';
+    ta.value = currentText;
+    el.appendChild(ta);
+
+    const actions = document.createElement('div');
+    actions.className = 'edit-actions';
+    actions.innerHTML = `
+        <button class="btn btn-primary btn-sm" onclick="saveEdit(${promptId})">Save</button>
+        <button class="btn btn-sm" onclick="cancelEdit(${promptId}, '${encodeURIComponent(currentText)}')">Cancel</button>
+    `;
+    el.appendChild(actions);
+    ta.focus();
+}
+
+function cancelEdit(promptId, encodedText) {
+    const el = document.getElementById('text-' + promptId);
+    el.innerHTML = '';
+    el.textContent = decodeURIComponent(encodedText);
+}
+
+function saveEdit(promptId) {
+    const el = document.getElementById('text-' + promptId);
+    const ta = el.querySelector('textarea');
+    const newText = ta.value.trim();
+    if (!newText) { toast('Prompt text cannot be empty', 'error'); return; }
+
+    fetch('/api/decisionspace/prompts/' + promptId + '/', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
+        body: JSON.stringify({ text: newText })
+    })
+    .then(r => { if (!r.ok) throw new Error('Save failed'); return r.json(); })
+    .then(() => {
+        el.innerHTML = '';
+        el.textContent = newText;
+        toast('Prompt updated');
+    })
+    .catch(e => toast(e.message, 'error'));
+}
+
+// ── Add prompt ──
+function toggleAddPanel() {
+    document.getElementById('add-panel').classList.toggle('visible');
+    document.getElementById('import-panel').classList.remove('visible');
+}
+
+function filterDimensions() {
+    const stageId = document.getElementById('add-stage').value;
+    const dimSelect = document.getElementById('add-dimension');
+    dimSelect.innerHTML = '<option value="">Select dimension...</option>';
+    if (stageId && DIMENSIONS_BY_STAGE[stageId]) {
+        DIMENSIONS_BY_STAGE[stageId].forEach(d => {
+            const opt = document.createElement('option');
+            opt.value = d.id;
+            opt.textContent = d.name;
+            dimSelect.appendChild(opt);
+        });
+    }
+}
+
+function addPrompt() {
+    const dimId = document.getElementById('add-dimension').value;
+    const text = document.getElementById('add-text').value.trim();
+    const promptType = document.getElementById('add-type').value;
+    const role = document.getElementById('add-role').value;
+
+    if (!dimId) { toast('Select a dimension', 'error'); return; }
+    if (!text) { toast('Enter prompt text', 'error'); return; }
+
+    fetch('/api/decisionspace/prompts/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
+        body: JSON.stringify({
+            dimension: dimId,
+            text: text,
+            prompt_type: promptType,
+            prompt_set_role: role,
+            source: 'manual'
+        })
+    })
+    .then(r => { if (!r.ok) throw new Error('Create failed'); return r.json(); })
+    .then(() => {
+        toast('Prompt added');
+        setTimeout(() => location.reload(), 500);
+    })
+    .catch(e => toast(e.message, 'error'));
+}
+
+// ── CSV import ──
+function toggleImportPanel() {
+    document.getElementById('import-panel').classList.toggle('visible');
+    document.getElementById('add-panel').classList.remove('visible');
+}
+
+function importCSV() {
+    const fileInput = document.getElementById('csv-file');
+    const file = fileInput.files[0];
+    if (!file) { toast('Select a CSV file', 'error'); return; }
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    fetch('/api/decisionspace/spaces/' + SPACE_ID + '/import-prompts-csv/', {
+        method: 'POST',
+        headers: { 'X-CSRFToken': CSRF },
+        body: formData
+    })
+    .then(r => r.json())
+    .then(data => {
+        const resultEl = document.getElementById('import-result');
+        if (data.error) {
+            resultEl.innerHTML = `<div class="import-result alert alert-danger">${data.error}</div>`;
+            return;
+        }
+
+        let html = `<div class="import-result alert alert-info">Created ${data.created} prompt(s).</div>`;
+        if (data.errors && data.errors.length > 0) {
+            html += '<div class="import-result alert alert-warning"><strong>Errors:</strong><ul style="margin: 4px 0 0 16px;">';
+            data.errors.forEach(e => {
+                html += `<li>Row ${e.row}: ${e.errors.join(', ')}</li>`;
+            });
+            html += '</ul></div>';
+        }
+        resultEl.innerHTML = html;
+        if (data.created > 0) {
+            setTimeout(() => location.reload(), 1500);
+        }
+    })
+    .catch(e => toast('Import failed: ' + e.message, 'error'));
+}
+
+// ── Delete ──
+function deletePrompt(promptId) {
+    if (!confirm('Delete this prompt?')) return;
+    fetch('/api/decisionspace/prompts/' + promptId + '/', {
+        method: 'DELETE',
+        headers: { 'X-CSRFToken': CSRF }
+    })
+    .then(r => {
+        if (!r.ok && r.status !== 204) throw new Error('Delete failed');
+        const row = document.getElementById('row-' + promptId);
+        if (row) row.remove();
+        toast('Prompt deleted');
+    })
+    .catch(e => toast(e.message, 'error'));
+}
+
+// ── Bulk selection / delete ──
+function updateSelCount() {
+    const checked = document.querySelectorAll('.prompt-check:checked');
+    const btn = document.getElementById('bulk-delete-btn');
+    const count = document.getElementById('sel-count');
+    count.textContent = checked.length;
+    btn.style.display = checked.length > 0 ? 'inline-flex' : 'none';
+}
+
+function toggleDimCheckboxes(master, dimId) {
+    document.querySelectorAll(`.prompt-check[data-dim="${dimId}"]`).forEach(cb => {
+        cb.checked = master.checked;
+    });
+    updateSelCount();
+}
+
+function bulkDelete() {
+    const checked = document.querySelectorAll('.prompt-check:checked');
+    const ids = Array.from(checked).map(cb => parseInt(cb.value));
+    if (ids.length === 0) return;
+    if (!confirm(`Delete ${ids.length} prompt(s)?`)) return;
+
+    fetch('/api/decisionspace/prompts/bulk-delete/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
+        body: JSON.stringify({ ids: ids })
+    })
+    .then(r => r.json())
+    .then(data => {
+        toast(`Deleted ${data.deleted} prompt(s)`);
+        ids.forEach(id => {
+            const row = document.getElementById('row-' + id);
+            if (row) row.remove();
+        });
+        updateSelCount();
+    })
+    .catch(e => toast('Bulk delete failed: ' + e.message, 'error'));
+}
+
+// ── Toast ──
+function toast(msg, type) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = 'toast ' + (type || 'success') + ' show';
+    setTimeout(() => el.classList.remove('show'), 3000);
+}
+</script>
+{% endblock %}

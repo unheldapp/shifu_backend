@@ -1,11 +1,17 @@
+import csv
+import io
+
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticatedOrReadOnly, AllowAny
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
+
+from app.accounts.mixins import OrgScopedQuerysetMixin
 from django.shortcuts import get_object_or_404
 from django.db import transaction
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 
 from .models import (
@@ -24,13 +30,13 @@ from app.common.models import AuditLog
 from .services import DecisionSpaceExportService, OpenAIService
 
 
-class DecisionSpaceViewSet(viewsets.ModelViewSet):
+class DecisionSpaceViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Decision Space CRUD operations.
     """
     queryset = DecisionSpace.objects.all()
-    # Allow unauthenticated access in development, require auth in production
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'brand__organization'
     
     def get_serializer_class(self):
         if self.action == 'list':
@@ -41,7 +47,7 @@ class DecisionSpaceViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         """Filter by brand_id or brand if provided."""
-        queryset = DecisionSpace.objects.all()
+        queryset = super().get_queryset()
         brand_id = self.request.query_params.get('brand_id', None)
         brand = self.request.query_params.get('brand', None)
         is_active = self.request.query_params.get('is_active', None)
@@ -62,6 +68,57 @@ class DecisionSpaceViewSet(viewsets.ModelViewSet):
             'stages__dimensions__prompts', 'competitors'
         )
     
+    def perform_create(self, serializer):
+        """Create the space and optionally seed default stages & dimensions."""
+        space = serializer.save()
+        if self.request.data.get('create_defaults'):
+            self._seed_default_stages(space)
+
+    @staticmethod
+    def _seed_default_stages(space):
+        """Create the 5 default buyer-journey stages with dimensions (no prompts)."""
+        from .models import DecisionStage, DecisionDimension
+        cat = space.specific_category or space.brand.specific_category or space.brand.get_industry_display()
+        stages = [
+            ('Awareness', 1, 'How buyers first discover the category', [
+                ('Category awareness', 0.35, f'Awareness of {cat} solutions'),
+                ('Brand visibility', 0.35, 'How visible the brand is in search/recommendations'),
+                ('Information quality', 0.30, 'Quality and accessibility of educational content'),
+            ]),
+            ('Consideration', 2, 'Active evaluation of options', [
+                ('Product capability', 0.30, 'Core product features and capabilities'),
+                ('Ease of use', 0.25, 'User-friendliness and learning curve'),
+                ('Pricing perception', 0.25, 'Perceived value for money'),
+                ('Reviews and social proof', 0.20, 'Peer opinions and third-party validation'),
+            ]),
+            ('Comparison', 3, 'Side-by-side evaluation against alternatives', [
+                ('Competitive positioning', 0.30, 'How the brand stacks up against competitors'),
+                ('Feature differentiation', 0.25, 'Unique features vs alternatives'),
+                ('Accuracy and reliability', 0.25, 'Technical reliability and accuracy'),
+                ('Value comparison', 0.20, 'Price-to-value ratio vs competitors'),
+            ]),
+            ('Trust / Risk', 4, 'Building confidence and addressing concerns', [
+                ('Safety and certification', 0.30, 'Regulatory compliance and safety standards'),
+                ('Brand credibility', 0.25, 'Trust signals, endorsements, credentials'),
+                ('Customer support', 0.25, 'Post-purchase support and reliability'),
+                ('Risk mitigation', 0.20, 'Return policies, warranties, guarantees'),
+            ]),
+            ('Conversion / Choice', 5, 'Final purchase decision', [
+                ('Purchase friction', 0.30, 'Ease of the purchase/signup process'),
+                ('Final recommendation', 0.25, 'Final AI recommendation strength'),
+                ('Offer competitiveness', 0.25, 'Promotion and deal attractiveness'),
+                ('Decision confidence', 0.20, 'How confident the buyer feels'),
+            ]),
+        ]
+        for stage_name, order, desc, dims in stages:
+            stage = DecisionStage.objects.create(
+                decision_space=space, name=stage_name, order=order, description=desc,
+            )
+            for dim_name, weight, dim_desc in dims:
+                DecisionDimension.objects.create(
+                    stage=stage, name=dim_name, weight=weight, description=dim_desc,
+                )
+
     @action(detail=True, methods=['post'])
     def create_version(self, request, pk=None):
         """
@@ -110,6 +167,99 @@ class DecisionSpaceViewSet(viewsets.ModelViewSet):
         serializer = DecisionSpaceDetailSerializer(decision_space)
         return Response(serializer.data)
     
+    @action(detail=True, methods=['post'])
+    def regenerate_prompts(self, request, pk=None):
+        """
+        Delete existing prompts and regenerate them for this decision space.
+        Runs in a background thread so the response returns immediately.
+        """
+        import threading
+        decision_space = self.get_object()
+        brand = decision_space.brand
+
+        if brand.enrichment_status == 'running':
+            return Response(
+                {'error': 'Enrichment is already running for this brand.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # Delete existing prompts
+        from .models import DecisionPrompt
+        deleted_count = DecisionPrompt.objects.filter(
+            dimension__stage__decision_space=decision_space
+        ).delete()[0]
+
+        # Mark as running
+        brand.enrichment_status = 'running'
+        brand.save(update_fields=['enrichment_status'])
+
+        def _regenerate(space_id, brand_pk):
+            import django
+            django.setup()
+            from app.brand.models import Brand as BrandModel
+            from app.brand.services import BrandEnrichmentService
+            from app.decisionspace.models import DecisionSpace as DSModel, DecisionDimension
+
+            try:
+                brand_obj = BrandModel.objects.get(pk=brand_pk)
+                space_obj = DSModel.objects.get(pk=space_id)
+                service = BrandEnrichmentService()
+
+                # Gather research + competitors the same way enrichment does
+                research = brand_obj.ai_enrichment or {}
+                competitors = brand_obj.known_competitors or []
+                competitor_dicts = [{'name': c} for c in competitors] if isinstance(competitors, list) and competitors and isinstance(competitors[0], str) else competitors
+
+                dimensions = list(
+                    DecisionDimension.objects.filter(
+                        stage__decision_space=space_obj
+                    ).select_related('stage')
+                )
+
+                # Generate prompt strategy first
+                strategy = service._generate_prompt_strategy(
+                    brand_obj, research, competitor_dicts, dimensions
+                )
+                meta = space_obj.metadata or {}
+                meta['prompt_strategy'] = strategy
+                space_obj.metadata = meta
+                space_obj.save(update_fields=['metadata'])
+
+                service._generate_all_prompts(
+                    space=space_obj,
+                    brand=brand_obj,
+                    research=research,
+                    competitors=competitor_dicts,
+                    dimensions=dimensions,
+                )
+
+                brand_obj.enrichment_status = 'completed'
+                brand_obj.save(update_fields=['enrichment_status'])
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).exception(
+                    "Prompt regeneration failed for space %s: %s", space_id, exc
+                )
+                try:
+                    brand_obj = BrandModel.objects.get(pk=brand_pk)
+                    brand_obj.enrichment_status = 'failed'
+                    brand_obj.save(update_fields=['enrichment_status'])
+                except Exception:
+                    pass
+
+        thread = threading.Thread(
+            target=_regenerate,
+            args=(decision_space.pk, brand.pk),
+            daemon=True,
+        )
+        thread.start()
+
+        return Response({
+            'message': f'Regenerating prompts for {brand.name}. Deleted {deleted_count} old prompts.',
+            'deleted_count': deleted_count,
+            'status': 'running',
+        })
+
     @action(detail=True, methods=['get'])
     def export(self, request, pk=None):
         """Export decision space as machine-readable JSON."""
@@ -128,16 +278,111 @@ class DecisionSpaceViewSet(viewsets.ModelViewSet):
         serializer = DecisionSpaceListSerializer(versions, many=True)
         return Response(serializer.data)
 
+    @action(detail=True, methods=['get'], url_path='export-prompts-csv')
+    def export_prompts_csv(self, request, pk=None):
+        """Export all prompts as CSV."""
+        space = self.get_object()
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = f'attachment; filename="{space.brand.brand_id}_prompts.csv"'
 
-class DecisionStageViewSet(viewsets.ModelViewSet):
+        writer = csv.writer(response)
+        writer.writerow(['stage', 'dimension', 'text', 'prompt_type', 'prompt_set_role', 'source', 'intent_type'])
+
+        for stage in space.stages.all().order_by('order'):
+            for dim in stage.dimensions.all().order_by('-weight'):
+                for p in dim.prompts.all().order_by('prompt_set_role', 'prompt_type'):
+                    writer.writerow([stage.name, dim.name, p.text, p.prompt_type, p.prompt_set_role, p.source, p.intent_type])
+
+        return response
+
+    @action(detail=True, methods=['post'], url_path='import-prompts-csv', parser_classes=[MultiPartParser, FormParser])
+    def import_prompts_csv(self, request, pk=None):
+        """Import prompts from CSV. Matches stage/dimension by name."""
+        space = self.get_object()
+        csv_file = request.FILES.get('file')
+        if not csv_file:
+            return Response({'error': 'No file provided.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            decoded = csv_file.read().decode('utf-8')
+        except UnicodeDecodeError:
+            return Response({'error': 'File must be UTF-8 encoded CSV.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        reader = csv.DictReader(io.StringIO(decoded))
+
+        # Build lookup maps (case-insensitive)
+        stage_map = {}
+        dim_map = {}
+        for stage in space.stages.all().prefetch_related('dimensions'):
+            stage_map[stage.name.lower()] = stage
+            for dim in stage.dimensions.all():
+                dim_map[(stage.name.lower(), dim.name.lower())] = dim
+
+        VALID_TYPES = {'generic', 'brand_aware', 'brand_specific'}
+        VALID_ROLES = {'canonical', 'exploratory', 'stress'}
+        VALID_INTENTS = {'compare', 'explain', 'evaluate', 'warn', 'decide'}
+
+        created = 0
+        errors = []
+        prompts_to_create = []
+
+        for row_num, row in enumerate(reader, start=2):
+            stage_name = (row.get('stage') or '').strip()
+            dim_name = (row.get('dimension') or '').strip()
+            text = (row.get('text') or '').strip()
+            prompt_type = (row.get('prompt_type') or 'generic').strip()
+            prompt_set_role = (row.get('prompt_set_role') or 'exploratory').strip()
+            source = (row.get('source') or 'manual').strip()
+            intent_type = (row.get('intent_type') or 'explain').strip()
+
+            if not stage_name and not dim_name and not text:
+                continue  # skip blank rows
+
+            row_errors = []
+            if not text:
+                row_errors.append('text is required')
+            if stage_name.lower() not in stage_map:
+                row_errors.append(f"stage '{stage_name}' not found")
+            elif (stage_name.lower(), dim_name.lower()) not in dim_map:
+                row_errors.append(f"dimension '{dim_name}' not found in stage '{stage_name}'")
+            if prompt_type not in VALID_TYPES:
+                row_errors.append(f"invalid prompt_type '{prompt_type}'")
+            if prompt_set_role not in VALID_ROLES:
+                row_errors.append(f"invalid prompt_set_role '{prompt_set_role}'")
+            if intent_type not in VALID_INTENTS:
+                row_errors.append(f"invalid intent_type '{intent_type}'")
+
+            if row_errors:
+                errors.append({'row': row_num, 'errors': row_errors})
+                continue
+
+            dimension = dim_map[(stage_name.lower(), dim_name.lower())]
+            prompts_to_create.append(DecisionPrompt(
+                dimension=dimension,
+                text=text,
+                prompt_type=prompt_type,
+                prompt_set_role=prompt_set_role,
+                intent_type=intent_type,
+                source=source if source in dict(DecisionPrompt.PROMPT_SOURCE_CHOICES) else 'manual',
+            ))
+
+        if prompts_to_create:
+            DecisionPrompt.objects.bulk_create(prompts_to_create)
+            created = len(prompts_to_create)
+
+        return Response({'created': created, 'errors': errors})
+
+
+class DecisionStageViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """ViewSet for Decision Stage operations."""
     queryset = DecisionStage.objects.all()
     serializer_class = DecisionStageSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'decision_space__brand__organization'
     
     def get_queryset(self):
         """Filter by decision_space if provided."""
-        queryset = DecisionStage.objects.all()
+        queryset = super().get_queryset()
         decision_space_id = self.request.query_params.get('decision_space', None)
         
         if decision_space_id:
@@ -184,15 +429,16 @@ class DecisionStageViewSet(viewsets.ModelViewSet):
         )
 
 
-class DecisionDimensionViewSet(viewsets.ModelViewSet):
+class DecisionDimensionViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """ViewSet for Decision Dimension operations."""
     queryset = DecisionDimension.objects.all()
     serializer_class = DecisionDimensionSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'stage__decision_space__brand__organization'
     
     def get_queryset(self):
         """Filter by stage if provided."""
-        queryset = DecisionDimension.objects.all()
+        queryset = super().get_queryset()
         stage_id = self.request.query_params.get('stage', None)
         
         if stage_id:
@@ -263,15 +509,16 @@ class DecisionDimensionViewSet(viewsets.ModelViewSet):
         )
 
 
-class DecisionPromptViewSet(viewsets.ModelViewSet):
+class DecisionPromptViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """ViewSet for Decision Prompt operations."""
     queryset = DecisionPrompt.objects.all()
     serializer_class = DecisionPromptSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'dimension__stage__decision_space__brand__organization'
     
     def get_queryset(self):
         """Filter by dimension if provided."""
-        queryset = DecisionPrompt.objects.all()
+        queryset = super().get_queryset()
         dimension_id = self.request.query_params.get('dimension', None)
         
         if dimension_id:
@@ -308,9 +555,9 @@ class DecisionPromptViewSet(viewsets.ModelViewSet):
             'text': instance.text[:100],
             'dimension': instance.dimension.name
         }
-        
+
         instance.delete()
-        
+
         AuditLog.log_change(
             instance=decision_space,
             change_type='field_removed',
@@ -319,16 +566,26 @@ class DecisionPromptViewSet(viewsets.ModelViewSet):
             old_data=prompt_data
         )
 
+    @action(detail=False, methods=['post'], url_path='bulk-delete')
+    def bulk_delete(self, request):
+        """Delete multiple prompts by ID list."""
+        ids = request.data.get('ids', [])
+        if not ids:
+            return Response({'deleted': 0})
+        deleted = DecisionPrompt.objects.filter(id__in=ids).delete()[0]
+        return Response({'deleted': deleted})
 
-class CompetitorContextViewSet(viewsets.ModelViewSet):
+
+class CompetitorContextViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """ViewSet for Competitor Context operations."""
     queryset = CompetitorContext.objects.all()
     serializer_class = CompetitorContextSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'decision_space__brand__organization'
     
     def get_queryset(self):
         """Filter by decision_space if provided."""
-        queryset = CompetitorContext.objects.all()
+        queryset = super().get_queryset()
         decision_space_id = self.request.query_params.get('decision_space', None)
         
         if decision_space_id:

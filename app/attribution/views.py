@@ -1,32 +1,37 @@
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 
-from .models import ContentAudit, ContentGap, ContentBrief
+from app.accounts.mixins import OrgScopedQuerysetMixin
+from .models import ContentAudit, ContentGap, ContentBrief, ContentGenerationTask
 from .serializers import (
     ContentAuditListSerializer,
     ContentAuditDetailSerializer,
     ContentGapListSerializer,
     ContentGapDetailSerializer,
     ContentBriefSerializer,
+    ContentGenerationTaskListSerializer,
+    ContentGenerationTaskDetailSerializer,
 )
 from .services import ContentAuditService
+from .content_generator import MultiAgentContentGenerator
 from .tasks import run_content_audit
 from app.sampling.models import SamplingRun
 from app.brand.models import Brand
 from app.action.models import ActionPlan
 
 
-_PERMS = [AllowAny] if settings.DEBUG else [IsAuthenticatedOrReadOnly]
+_PERMS = [IsAuthenticated]
 
 
-class ContentAuditViewSet(viewsets.ReadOnlyModelViewSet):
+class ContentAuditViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only viewset for content audits."""
     queryset = ContentAudit.objects.all()
     permission_classes = _PERMS
+    org_filter_path = 'brand__organization'
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -34,7 +39,7 @@ class ContentAuditViewSet(viewsets.ReadOnlyModelViewSet):
         return ContentAuditDetailSerializer
 
     def get_queryset(self):
-        qs = ContentAudit.objects.all()
+        qs = super().get_queryset()
         brand_id = self.request.query_params.get('brand')
         if brand_id:
             qs = qs.filter(brand__brand_id=brand_id)
@@ -47,10 +52,11 @@ class ContentAuditViewSet(viewsets.ReadOnlyModelViewSet):
         return qs.select_related('brand', 'sampling_run').prefetch_related('gaps')
 
 
-class ContentGapViewSet(viewsets.ReadOnlyModelViewSet):
+class ContentGapViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only viewset for content gaps."""
     queryset = ContentGap.objects.all()
     permission_classes = _PERMS
+    org_filter_path = 'content_audit__brand__organization'
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -58,7 +64,7 @@ class ContentGapViewSet(viewsets.ReadOnlyModelViewSet):
         return ContentGapDetailSerializer
 
     def get_queryset(self):
-        qs = ContentGap.objects.all()
+        qs = super().get_queryset()
         audit_id = self.request.query_params.get('audit')
         if audit_id:
             qs = qs.filter(content_audit_id=audit_id)
@@ -71,14 +77,15 @@ class ContentGapViewSet(viewsets.ReadOnlyModelViewSet):
         return qs.select_related('content_audit').prefetch_related('briefs')
 
 
-class ContentBriefViewSet(viewsets.ReadOnlyModelViewSet):
+class ContentBriefViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only viewset for content briefs."""
     queryset = ContentBrief.objects.all()
     serializer_class = ContentBriefSerializer
     permission_classes = _PERMS
+    org_filter_path = 'content_audit__brand__organization'
 
     def get_queryset(self):
-        qs = ContentBrief.objects.all()
+        qs = super().get_queryset()
         audit_id = self.request.query_params.get('audit')
         if audit_id:
             qs = qs.filter(content_audit_id=audit_id)
@@ -235,4 +242,169 @@ def get_signal_attribution(request, signal_id):
         'confidence_score': float(signal.confidence_score),
         'classification_tier': signal.classification_tier,
         'classification_model': signal.classification_model,
+    })
+
+
+# ── Content Generation endpoints ──────────────────────────────────────────────
+
+class ContentGenerationTaskViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
+    """Read-only viewset for content generation tasks."""
+    queryset = ContentGenerationTask.objects.all()
+    permission_classes = _PERMS
+    org_filter_path = 'content_gap__content_audit__brand__organization'
+
+    def get_serializer_class(self):
+        if self.action == 'list':
+            return ContentGenerationTaskListSerializer
+        return ContentGenerationTaskDetailSerializer
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        gap_id = self.request.query_params.get('gap')
+        if gap_id:
+            qs = qs.filter(content_gap_id=gap_id)
+        status_filter = self.request.query_params.get('status')
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return qs.select_related('content_gap', 'content_brief').prefetch_related(
+            'research_artifacts', 'fact_checks'
+        )
+
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def generate_content_for_gap(request, gap_id):
+    """
+    POST /api/attribution/gaps/{gap_id}/generate-content/
+    Start multi-agent content generation for a content gap.
+
+    Payload: {} (no parameters needed, uses gap and brief data)
+
+    Returns: { task_id, status, message }
+    """
+    content_gap = get_object_or_404(ContentGap, id=gap_id)
+
+    # Check if there's already a task in progress
+    existing_task = ContentGenerationTask.objects.filter(
+        content_gap=content_gap,
+        status__in=['pending', 'researching', 'synthesizing', 'drafting', 'fact_checking'],
+    ).first()
+
+    if existing_task:
+        return Response(
+            {
+                'error': f'Content generation already in progress for this gap (task: {existing_task.id})',
+                'task_id': str(existing_task.id),
+                'status': existing_task.status,
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    # Get or create content brief
+    content_brief = content_gap.briefs.first()
+    if not content_brief:
+        return Response(
+            {'error': 'No content brief found for this gap. Create a brief first.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Start generation (synchronous for now, can be made async with Celery later)
+    try:
+        generator = MultiAgentContentGenerator()
+        task = generator.generate_content(content_gap_id=str(gap_id))
+
+        serializer = ContentGenerationTaskDetailSerializer(task)
+        return Response({
+            'message': 'Content generation completed',
+            'task': serializer.data,
+        }, status=status.HTTP_201_CREATED)
+
+    except Exception as e:
+        return Response(
+            {'error': f'Content generation failed: {str(e)}'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+
+@api_view(['GET'])
+@permission_classes(_PERMS)
+def get_generation_task_status(request, task_id):
+    """
+    GET /api/attribution/generation-tasks/{task_id}/
+    Get the status and results of a content generation task.
+    """
+    task = get_object_or_404(ContentGenerationTask, id=task_id)
+    serializer = ContentGenerationTaskDetailSerializer(task)
+    return Response(serializer.data)
+
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def approve_generated_content(request, task_id):
+    """
+    POST /api/attribution/generation-tasks/{task_id}/approve/
+    Approve generated content for publication.
+
+    Payload: {
+        "reviewer_notes": "Optional feedback",
+        "approved_by": "reviewer_name"
+    }
+    """
+    task = get_object_or_404(ContentGenerationTask, id=task_id)
+
+    if task.status not in ['ready_for_review', 'rejected']:
+        return Response(
+            {'error': f'Cannot approve task with status: {task.status}'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    from django.utils import timezone
+
+    task.status = 'approved'
+    task.reviewer_notes = request.data.get('reviewer_notes', '')
+    task.approved_by = request.data.get('approved_by', '')
+    task.approved_at = timezone.now()
+    task.save()
+
+    serializer = ContentGenerationTaskDetailSerializer(task)
+    return Response({
+        'message': 'Content approved successfully',
+        'task': serializer.data,
+    })
+
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def reject_generated_content(request, task_id):
+    """
+    POST /api/attribution/generation-tasks/{task_id}/reject/
+    Reject generated content and provide feedback for improvement.
+
+    Payload: {
+        "reviewer_notes": "Reason for rejection (required)"
+    }
+    """
+    task = get_object_or_404(ContentGenerationTask, id=task_id)
+
+    if task.status not in ['ready_for_review', 'approved']:
+        return Response(
+            {'error': f'Cannot reject task with status: {task.status}'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    reviewer_notes = request.data.get('reviewer_notes', '').strip()
+    if not reviewer_notes:
+        return Response(
+            {'error': 'reviewer_notes is required when rejecting content'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    task.status = 'rejected'
+    task.reviewer_notes = reviewer_notes
+    task.save()
+
+    serializer = ContentGenerationTaskDetailSerializer(task)
+    return Response({
+        'message': 'Content rejected. Create a new generation task to regenerate.',
+        'task': serializer.data,
     })

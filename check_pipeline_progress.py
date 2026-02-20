@@ -87,3 +87,4 @@ elif latest_run.status in ['completed', 'partial']:
 else:
     print(f"⚠ Run status: {latest_run.status}")
 
+

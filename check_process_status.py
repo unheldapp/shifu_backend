@@ -86,3 +86,4 @@ else:
     print(f"⏳ STATUS: {brand.enrichment_status.upper()}")
 print("=" * 80)
 
+

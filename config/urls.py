@@ -6,13 +6,18 @@ from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
+from rest_framework_simplejwt.views import TokenRefreshView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
-    
+
     # Master dashboard and decision space detail
     path('', include('app.common.urls')),
-    
+
+    # Authentication
+    path('api/auth/', include('app.accounts.urls')),
+    path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
+
     # Microservice routes
     path('api/brand/', include('app.brand.urls')),
     path('api/decisionspace/', include('app.decisionspace.urls')),
@@ -25,6 +30,7 @@ urlpatterns = [
     path('api/intelligence/', include('app.intelligence.urls')),
     path('api/reports/', include('app.reports.urls')),
     path('api/analytics/', include('app.analytics.urls')),
+    path('api/category/', include('app.category.urls')),
 ]
 
 # Serve media files in development

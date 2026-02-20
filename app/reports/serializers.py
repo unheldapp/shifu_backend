@@ -10,7 +10,7 @@ class GeneratedReportSerializer(serializers.ModelSerializer):
 
 
 class GenerateReportRequestSerializer(serializers.Serializer):
-    brand_id = serializers.IntegerField()
+    brand_id = serializers.CharField()  # Accepts numeric PK or brand_id slug
     report_type = serializers.ChoiceField(choices=GeneratedReport.REPORT_TYPE_CHOICES)
     format = serializers.ChoiceField(choices=GeneratedReport.FORMAT_CHOICES)
     parameters = serializers.DictField(required=False, default=dict)

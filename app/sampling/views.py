@@ -1,8 +1,13 @@
+import logging
+import threading
+
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from django.conf import settings
+
+from app.accounts.mixins import OrgScopedQuerysetMixin
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -16,13 +21,89 @@ from .serializers import (
 from .services import SamplingService
 from .tasks import execute_sampling_run
 
+logger = logging.getLogger(__name__)
 
-class SamplingRunViewSet(viewsets.ModelViewSet):
+
+def _dispatch_run(run_id):
+    """Try Celery first, fall back to background thread if broker unavailable."""
+    try:
+        execute_sampling_run.delay(run_id)
+    except Exception as exc:
+        logger.warning("Celery dispatch failed (%s), falling back to thread for run %s", exc, run_id)
+
+        def _run_in_thread(rid):
+            import django
+            django.setup()
+            from app.sampling.models import SamplingRun as SR
+            from app.sampling.services import SamplingService as SS
+            try:
+                run = SR.objects.get(id=rid)
+                SS().execute_sampling_run(run)
+                logger.info("Thread-executed run %s completed sampling", rid)
+
+                brand = run.decision_space.brand
+
+                # Step 3: Framing detection
+                try:
+                    from app.framing.services import FramingDetectionService
+                    framing_result = FramingDetectionService().classify_sampling_run(run, brand)
+                    logger.info("Thread run %s framing: %s", rid, framing_result)
+                except Exception as e:
+                    logger.exception("Thread run %s framing failed: %s", rid, e)
+
+                # Step 3b: Competitor analysis
+                try:
+                    from app.competitor.services import CompetitorAnalysisService
+                    comp_result = CompetitorAnalysisService().analyze_sampling_run(run, brand)
+                    logger.info("Thread run %s competitors: %s", rid, comp_result)
+                except Exception as e:
+                    logger.exception("Thread run %s competitor analysis failed: %s", rid, e)
+
+                # Step 4: Influence modeling
+                try:
+                    from app.influence.services import InfluenceModelingService
+                    influence_result = InfluenceModelingService().compute_influence(run, brand)
+                    logger.info("Thread run %s influence: %s", rid, influence_result)
+                except Exception as e:
+                    logger.exception("Thread run %s influence failed: %s", rid, e)
+
+                # Step 5: Action engine
+                try:
+                    from app.action.services import ActionEngineService
+                    action_result = ActionEngineService().generate_action_plan(run, brand)
+                    logger.info("Thread run %s actions: %s", rid, action_result)
+                except Exception as e:
+                    logger.exception("Thread run %s actions failed: %s", rid, e)
+
+                # Step 6: Vulnerability analysis
+                try:
+                    from app.analytics.services import VulnerabilityAnalysisService
+                    VulnerabilityAnalysisService.analyze_run(run, brand)
+                except Exception:
+                    pass
+
+                # Step 7: Record trends (after vulns for accurate RunSummary)
+                try:
+                    from app.analytics.trend_service import TrendService
+                    TrendService().record_trends(run, brand)
+                except Exception:
+                    pass
+
+                logger.info("Thread-executed run %s full pipeline completed", rid)
+            except Exception as e:
+                logger.exception("Thread-executed run %s failed: %s", rid, e)
+
+        thread = threading.Thread(target=_run_in_thread, args=(run_id,), daemon=True)
+        thread.start()
+
+
+class SamplingRunViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     """
     ViewSet for managing sampling runs.
     """
     queryset = SamplingRun.objects.all()
-    permission_classes = [AllowAny] if settings.DEBUG else []
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'decision_space__brand__organization'
     
     def get_serializer_class(self):
         if self.action == 'list':
@@ -33,8 +114,8 @@ class SamplingRunViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         """Filter by various parameters."""
-        queryset = SamplingRun.objects.all()
-        
+        queryset = super().get_queryset()
+
         # Filter by decision space
         decision_space_id = self.request.query_params.get('decision_space', None)
         if decision_space_id:
@@ -75,7 +156,7 @@ class SamplingRunViewSet(viewsets.ModelViewSet):
             )
         
         try:
-            execute_sampling_run.delay(run.id)
+            _dispatch_run(run.id)
             serializer = self.get_serializer(run)
             return Response(serializer.data)
         except Exception as e:
@@ -83,7 +164,7 @@ class SamplingRunViewSet(viewsets.ModelViewSet):
                 {'error': str(e)},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-    
+
     @action(detail=True, methods=['get'])
     def statistics(self, request, pk=None):
         """Get detailed statistics for a sampling run."""
@@ -165,8 +246,8 @@ class SamplingRunViewSet(viewsets.ModelViewSet):
                 metadata={'created_via': 'api', 'run_scope': run_scope},
             )
 
-            # Dispatch execution to Celery worker
-            execute_sampling_run.delay(run.id)
+            # Dispatch execution (Celery or thread fallback)
+            _dispatch_run(run.id)
 
             serializer = self.get_serializer(run)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -216,17 +297,18 @@ class SamplingRunViewSet(viewsets.ModelViewSet):
         })
 
 
-class SamplingPromptExecutionViewSet(viewsets.ReadOnlyModelViewSet):
+class SamplingPromptExecutionViewSet(OrgScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     """
     Read-only ViewSet for viewing prompt executions.
     """
     queryset = SamplingPromptExecution.objects.all()
     serializer_class = SamplingPromptExecutionSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else []
+    permission_classes = [IsAuthenticated]
+    org_filter_path = 'sampling_run__decision_space__brand__organization'
     
     def get_queryset(self):
         """Filter by various parameters."""
-        queryset = SamplingPromptExecution.objects.all()
+        queryset = super().get_queryset()
         
         # Filter by sampling run
         run_id = self.request.query_params.get('sampling_run', None)

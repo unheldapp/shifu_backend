@@ -6,3 +6,4 @@ class CommonConfig(AppConfig):
     name = 'app.common'
     verbose_name = 'Common Utilities'
 
+

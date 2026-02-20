@@ -1,5 +1,8 @@
 from rest_framework import serializers
-from .models import ContentAudit, ContentGap, ContentBrief
+from .models import (
+    ContentAudit, ContentGap, ContentBrief,
+    ContentGenerationTask, ResearchArtifact, FactCheckResult,
+)
 
 
 class ContentBriefSerializer(serializers.ModelSerializer):
@@ -94,3 +97,98 @@ class ContentAuditDetailSerializer(serializers.ModelSerializer):
 
     def get_total_cost_usd(self, obj):
         return str(obj.total_cost_usd)
+
+
+# ── Content Generation Serializers ──────────────────────────────────────────
+
+class FactCheckResultSerializer(serializers.ModelSerializer):
+    """Serializer for fact-checking results."""
+
+    class Meta:
+        model = FactCheckResult
+        fields = [
+            'id', 'claim', 'verification_status', 'verification_notes',
+            'confidence_score', 'sources', 'source_count',
+            'paragraph_number', 'is_reliable', 'created_at',
+        ]
+        read_only_fields = fields
+
+
+class ResearchArtifactSerializer(serializers.ModelSerializer):
+    """Serializer for research artifacts from individual agents."""
+    agent_display_name = serializers.CharField(source='get_agent_name_display', read_only=True)
+
+    class Meta:
+        model = ResearchArtifact
+        fields = [
+            'id', 'agent_name', 'agent_display_name',
+            'findings', 'key_insights', 'recommendations',
+            'confidence_score', 'execution_time_seconds',
+            'tokens_used', 'cost_usd', 'error_message', 'created_at',
+        ]
+        read_only_fields = fields
+
+
+class ContentGenerationTaskListSerializer(serializers.ModelSerializer):
+    """List serializer for content generation tasks."""
+    gap_topic = serializers.CharField(source='content_gap.topic', read_only=True)
+    brief_title = serializers.CharField(source='content_brief.title', read_only=True)
+    cost_per_word = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ContentGenerationTask
+        fields = [
+            'id', 'content_gap', 'content_brief',
+            'gap_topic', 'brief_title',
+            'status', 'title', 'word_count',
+            'eeat_score', 'readability_grade', 'citation_count',
+            'semantic_completeness_score', 'is_publication_ready',
+            'research_agent_count', 'ai_cost_usd', 'cost_per_word',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = fields
+
+    def get_cost_per_word(self, obj):
+        return str(obj.cost_per_word)
+
+
+class ContentGenerationTaskDetailSerializer(serializers.ModelSerializer):
+    """Detail serializer for content generation tasks."""
+    gap_topic = serializers.CharField(source='content_gap.topic', read_only=True)
+    brief_title = serializers.CharField(source='content_brief.title', read_only=True)
+    research_artifacts = ResearchArtifactSerializer(many=True, read_only=True)
+    fact_checks = FactCheckResultSerializer(many=True, read_only=True)
+    cost_per_word = serializers.SerializerMethodField()
+    fact_check_pass_rate = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ContentGenerationTask
+        fields = [
+            'id', 'content_gap', 'content_brief',
+            'gap_topic', 'brief_title',
+            'status', 'title', 'body', 'meta_description',
+            'suggested_url_slug', 'target_keywords',
+            'internal_links', 'external_citations',
+            'eeat_score', 'readability_grade', 'citation_count',
+            'word_count', 'semantic_completeness_score',
+            'synthesis_report', 'research_agent_count',
+            'research_artifacts', 'fact_checks',
+            'total_ai_calls', 'total_tokens_input', 'total_tokens_output',
+            'ai_cost_usd', 'cost_per_word', 'fact_check_pass_rate',
+            'is_publication_ready', 'reviewer_notes',
+            'approved_by', 'approved_at',
+            'error_message', 'metadata',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = fields
+
+    def get_cost_per_word(self, obj):
+        return str(obj.cost_per_word)
+
+    def get_fact_check_pass_rate(self, obj):
+        """Calculate percentage of verified facts."""
+        fact_checks = obj.fact_checks.all()
+        if not fact_checks:
+            return None
+        verified_count = sum(1 for fc in fact_checks if fc.verification_status == 'verified')
+        return round((verified_count / len(fact_checks)) * 100, 1)

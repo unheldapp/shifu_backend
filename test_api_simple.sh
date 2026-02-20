@@ -69,3 +69,4 @@ echo "💡 If OpenAI shows 'Not configured', make sure:"
 echo "   1. Your .env file has OPENAI_API_KEY=your-real-key"
 echo "   2. You've restarted the Django server after updating .env"
 
+
